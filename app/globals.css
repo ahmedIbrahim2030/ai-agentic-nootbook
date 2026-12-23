@@ -5561,3 +5561,513 @@
     font-size: 9px;
   }
 }
+
+.notebook-editor-export {
+  display: inline-flex;
+  height: 38px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 11px;
+  border: 1px solid #e6eae4;
+  border-radius: 8px;
+  color: #626e62;
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+  white-space: nowrap;
+}
+
+.notebook-editor-export:hover,
+.notebook-editor-export:focus-visible {
+  outline: 0;
+  border-color: #cbd6c8;
+  background: #f8faf7;
+}
+
+.notebook-action-dialog {
+  display: flex;
+  width: min(480px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: min(84vh, 760px);
+  flex-direction: column;
+  gap: 19px;
+  overflow: auto;
+  padding: 24px;
+  border: 1px solid #e8ece6;
+  border-radius: 16px;
+  color: #344137;
+  background: #fff;
+  box-shadow: 0 24px 80px rgb(31 43 32 / 18%);
+}
+
+.notebook-share-dialog {
+  max-width: min(490px, calc(100% - 2rem));
+}
+
+.notebook-action-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding-right: 20px;
+}
+
+.notebook-action-icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #e4eae1;
+  border-radius: 11px;
+  color: #56765a;
+  background: #f4f7f2;
+}
+
+.notebook-action-title {
+  margin-top: 2px;
+  color: #344137;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.notebook-action-description {
+  margin-top: 7px;
+  color: #838d83;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.notebook-export-options {
+  display: grid;
+  gap: 8px;
+}
+
+.notebook-export-options > button {
+  display: flex;
+  min-height: 62px;
+  align-items: center;
+  gap: 13px;
+  padding: 10px 12px;
+  border: 1px solid #e8ece6;
+  border-radius: 10px;
+  color: #718071;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.notebook-export-options > button:hover,
+.notebook-export-options > button:focus-visible {
+  outline: 0;
+  transform: translateY(-1px);
+  border-color: #cbd8c8;
+  background: #f8faf7;
+}
+
+.notebook-export-options > button > span,
+.notebook-share-link-row > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.notebook-export-options strong,
+.notebook-share-link-row strong {
+  color: #3f4d40;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.notebook-export-options small,
+.notebook-share-link-row span {
+  color: #909a90;
+  font-size: 10px;
+}
+
+.notebook-export-progress {
+  display: grid;
+  gap: 12px;
+  padding: 18px 2px 10px;
+}
+
+.notebook-export-progress-label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #687568;
+  font-size: 12px;
+}
+
+.notebook-export-progress-label strong {
+  margin-left: auto;
+  color: #49634c;
+  font-variant-numeric: tabular-nums;
+}
+
+.notebook-export-progress progress {
+  width: 100%;
+  height: 7px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  accent-color: #5c7d60;
+}
+
+.notebook-export-progress progress::-webkit-progress-bar {
+  border-radius: 8px;
+  background: #edf1eb;
+}
+
+.notebook-export-progress progress::-webkit-progress-value {
+  border-radius: 8px;
+  background: #5c7d60;
+  transition: width 180ms ease;
+}
+
+.notebook-action-spinner {
+  flex: 0 0 auto;
+  animation: notebook-action-spin 900ms linear infinite;
+}
+
+@keyframes notebook-action-spin {
+  to { transform: rotate(360deg); }
+}
+
+.notebook-export-complete,
+.notebook-action-status,
+.notebook-action-error,
+.notebook-share-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #55745a;
+  font-size: 12px;
+}
+
+.notebook-export-complete button {
+  min-height: 34px;
+  margin-left: auto;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 7px;
+  color: #fff;
+  background: #55765a;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.notebook-action-error {
+  margin: 0;
+  color: #a54f48;
+}
+
+.notebook-share-form {
+  display: grid;
+  gap: 9px;
+}
+
+.notebook-share-form > label {
+  color: #536153;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.notebook-share-email-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 125px;
+  gap: 8px;
+}
+
+.notebook-share-email-row input,
+.notebook-share-email-row select {
+  min-width: 0;
+  height: 39px;
+  padding: 0 11px;
+  border: 1px solid #e2e8e0;
+  border-radius: 8px;
+  outline: 0;
+  color: #445145;
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+}
+
+.notebook-share-email-row input:focus,
+.notebook-share-email-row select:focus {
+  border-color: #8aa18a;
+  box-shadow: 0 0 0 3px rgb(85 118 90 / 10%);
+}
+
+.notebook-share-primary,
+.notebook-share-link-row > button {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 12px;
+  border: 1px solid #55765a;
+  border-radius: 8px;
+  color: #fff;
+  background: #55765a;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.notebook-share-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.notebook-share-hint {
+  margin: 0;
+  color: #8b958a;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.notebook-share-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #a3aba1;
+  font-size: 9px;
+  letter-spacing: 1px;
+}
+
+.notebook-share-divider::before,
+.notebook-share-divider::after {
+  height: 1px;
+  flex: 1;
+  background: #edf0ec;
+  content: "";
+}
+
+.notebook-share-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid #e8ece6;
+  border-radius: 10px;
+  background: #fbfcfa;
+}
+
+.notebook-share-link-row > button {
+  flex: 0 0 auto;
+}
+
+.notebook-share-invite {
+  display: grid;
+  gap: 8px;
+  padding: 11px 12px;
+  border: 1px solid #e0e9dd;
+  border-radius: 9px;
+  background: #f7faf5;
+}
+
+.notebook-share-invite > span {
+  overflow-wrap: anywhere;
+  color: #647464;
+  font-size: 10px;
+}
+
+.notebook-share-invite > div {
+  display: flex;
+  gap: 8px;
+}
+
+.notebook-share-invite button,
+.notebook-share-invite a {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid #dce5d9;
+  border-radius: 6px;
+  color: #57705a;
+  background: #fff;
+  font: inherit;
+  font-size: 10px;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.notebook-share-existing {
+  display: grid;
+  gap: 7px;
+}
+
+.notebook-share-existing h3 {
+  margin: 0 0 2px;
+  color: #697669;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.notebook-share-existing-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px 30px;
+  align-items: center;
+  gap: 4px;
+  min-height: 42px;
+  padding: 4px 5px 4px 10px;
+  border: 1px solid #edf0eb;
+  border-radius: 8px;
+}
+
+.notebook-share-existing-item > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.notebook-share-existing-item strong {
+  overflow: hidden;
+  color: #546154;
+  font-size: 10px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notebook-share-existing-item small {
+  color: #929c91;
+  font-size: 9px;
+}
+
+.notebook-share-existing-item button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  color: #899389;
+  background: transparent;
+  cursor: pointer;
+}
+
+.notebook-share-existing-item button:hover {
+  color: #49644d;
+  background: #f0f4ee;
+}
+
+.notebook-action-status {
+  margin: 0;
+}
+
+.dark .notebook-editor-export {
+  border-color: #3d483f;
+  color: #cad5c9;
+  background: #28312a;
+}
+
+.dark .notebook-editor-export:hover,
+.dark .notebook-editor-export:focus-visible {
+  border-color: #465448;
+  color: #e0eadf;
+  background: #344036;
+}
+
+.dark .notebook-action-dialog {
+  border-color: #3b463d;
+  color: #dce5da;
+  background: #222a24;
+}
+
+.dark .notebook-action-title,
+.dark .notebook-export-options strong,
+.dark .notebook-share-link-row strong {
+  color: #d9e3d7;
+}
+
+.dark .notebook-action-description,
+.dark .notebook-export-options small,
+.dark .notebook-share-link-row span,
+.dark .notebook-share-hint,
+.dark .notebook-share-existing-item small {
+  color: #9aa79a;
+}
+
+.dark .notebook-action-icon {
+  border-color: #3e4e3d;
+  color: #b8d0b2;
+  background: #2c382c;
+}
+
+.dark .notebook-export-options > button,
+.dark .notebook-share-link-row,
+.dark .notebook-share-existing-item {
+  border-color: #3a463c;
+  color: #bdcbbc;
+  background: #28312a;
+}
+
+.dark .notebook-export-options > button:hover,
+.dark .notebook-export-options > button:focus-visible {
+  border-color: #526653;
+  background: #303b31;
+}
+
+.dark .notebook-share-email-row input,
+.dark .notebook-share-email-row select,
+.dark .notebook-share-invite button,
+.dark .notebook-share-invite a {
+  border-color: #404b41;
+  color: #d3ded0;
+  background: #202821;
+}
+
+.dark .notebook-share-invite {
+  border-color: #3e4b3d;
+  background: #29342a;
+}
+
+.dark .notebook-share-invite > span,
+.dark .notebook-share-existing-item strong {
+  color: #c1d0bd;
+}
+
+.dark .notebook-share-divider::before,
+.dark .notebook-share-divider::after {
+  background: #3a453b;
+}
+
+.dark .notebook-share-existing-item button {
+  color: #aab6a8;
+}
+
+.dark .notebook-share-existing-item button:hover {
+  color: #d6e3d2;
+  background: #354136;
+}
+
+@media (max-width: 650px) {
+  .notebook-editor-export {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+  }
+
+  .notebook-editor-export span {
+    display: none;
+  }
+
+  .notebook-action-dialog {
+    gap: 15px;
+    padding: 20px;
+  }
+}

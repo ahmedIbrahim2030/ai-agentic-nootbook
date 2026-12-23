@@ -51,6 +51,19 @@ export const notebookPages = pgTable("notebook_pages", {
   ),
 }));
 
+export const notebookShares = pgTable("notebook_shares", {
+  id: serial("id").primaryKey(),
+  notebookId: integer("notebook_id")
+    .notNull()
+    .references(() => notebooks.id, { onDelete: "cascade" }),
+  token: text("token").notNull().unique(),
+  email: text("email"),
+  permission: text("permission").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => ({
+  notebookIndex: index("notebook_shares_notebook_idx").on(table.notebookId),
+}));
+
 export const notebookPageElements = pgTable("notebook_page_elements", {
   id: text("id").primaryKey(),
   pageId: text("page_id")

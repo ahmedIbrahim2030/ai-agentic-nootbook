@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db, notebooks } from "@/db";
 import { getNotebookOwner } from "@/lib/notebook-auth";
+import { getNotebookShareAccess } from "@/lib/notebook-shares";
 import {
   isSupportedNotebookAsset,
   uploadNotebookAsset,
@@ -16,11 +17,20 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-async function getNotebook(id: string) {
+async function getNotebook(id: string, request: Request) {
   const notebookId = Number(id);
   if (!Number.isSafeInteger(notebookId) || notebookId < 1) {
     return null;
   }
+  const shareToken = request.headers.get("x-notebook-share");
+  if (shareToken) {
+    const access = await getNotebookShareAccess(shareToken);
+    if (!access || "error" in access || access.notebook.id !== notebookId || access.share.permission !== "edit") {
+      return null;
+    }
+    return { notebookId, ownerId: access.notebook.userId };
+  }
+
   const owner = await getNotebookOwner();
   if (!owner) {
     return null;
@@ -29,13 +39,13 @@ async function getNotebook(id: string) {
     .from(notebooks)
     .where(and(eq(notebooks.id, notebookId), eq(notebooks.userId, owner.id)))
     .limit(1);
-  return notebook ? { notebookId, owner } : null;
+  return notebook ? { notebookId, ownerId: owner.id } : null;
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
   try {
     const { id } = await params;
-    const access = await getNotebook(id);
+    const access = await getNotebook(id, request);
     if (!access) {
       return NextResponse.json({ message: "Notebook not found." }, { status: 404 });
     }
@@ -54,7 +64,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       return NextResponse.json({ message: "Choose a file between 1 byte and 15 MB." }, { status: 400 });
     }
     const assetId = randomUUID();
-    await uploadNotebookAsset(access.owner.id, access.notebookId, assetId, file);
+    await uploadNotebookAsset(access.ownerId, access.notebookId, assetId, file);
     return NextResponse.json({
       asset: {
         id: assetId,
