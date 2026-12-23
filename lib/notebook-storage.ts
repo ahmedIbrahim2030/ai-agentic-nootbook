@@ -9,6 +9,7 @@ import {
 import { randomUUID } from "node:crypto";
 
 const MAX_COVER_SIZE = 5 * 1024 * 1024;
+const MAX_ASSET_SIZE = 15 * 1024 * 1024;
 
 let client: S3Client | undefined;
 
@@ -96,6 +97,44 @@ export async function deleteNotebookCover(key: string) {
   const { client: storageClient, bucket } = getStorage();
   await storageClient.send(
     new DeleteObjectCommand({
+      Bucket: bucket,
+      Key: key,
+    }),
+  );
+}
+
+export function isSupportedNotebookAsset(file: File) {
+  return file.size > 0 && file.size <= MAX_ASSET_SIZE;
+}
+
+export async function uploadNotebookAsset(
+  ownerId: number,
+  notebookId: number,
+  assetId: string,
+  file: File,
+) {
+  if (!isSupportedNotebookAsset(file)) {
+    throw new Error("Files must be between 1 byte and 15 MB.");
+  }
+  const key = `notebooks/${ownerId}/assets/${notebookId}/${assetId}`;
+  const { client: storageClient, bucket } = getStorage();
+  await storageClient.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: Buffer.from(await file.arrayBuffer()),
+      ContentType: file.type || "application/octet-stream",
+      ContentDisposition: "attachment",
+      CacheControl: "private, no-store",
+    }),
+  );
+  return key;
+}
+
+export async function getNotebookAssetObject(key: string) {
+  const { client: storageClient, bucket } = getStorage();
+  return storageClient.send(
+    new GetObjectCommand({
       Bucket: bucket,
       Key: key,
     }),

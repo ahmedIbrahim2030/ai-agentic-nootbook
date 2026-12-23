@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { db, notebooks } from "@/db";
+import { db, notebookPages, notebooks } from "@/db";
 import { getNotebookOwner } from "@/lib/notebook-auth";
 import {
   isNotebookCoverId,
@@ -80,16 +81,25 @@ export async function POST(request: Request) {
       uploadedKey = upload.key;
     }
 
-    const [notebook] = await db
-      .insert(notebooks)
-      .values({
-        userId: owner.id,
-        name,
-        coverId,
-        coverKey: uploadedKey ?? null,
+    const notebook = await db.transaction(async (transaction) => {
+      const [createdNotebook] = await transaction
+        .insert(notebooks)
+        .values({
+          userId: owner.id,
+          name,
+          coverId,
+          coverKey: uploadedKey ?? null,
+          templateId,
+        })
+        .returning();
+      await transaction.insert(notebookPages).values({
+        id: randomUUID(),
+        notebookId: createdNotebook.id,
+        position: 0,
         templateId,
-      })
-      .returning();
+      });
+      return createdNotebook;
+    });
 
     return NextResponse.json(
       {
