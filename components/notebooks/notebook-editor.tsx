@@ -2,14 +2,16 @@
 
 import katex from "katex";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { PanelImperativeHandle } from "react-resizable-panels";
 import { useTheme } from "next-themes";
+import { AiSparklesIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   ArrowLeft,
   ArrowRight,
   Check,
   CheckSquare,
-  Circle,
   Code2,
   Copy,
   Download,
@@ -19,29 +21,23 @@ import {
   Link2,
   List,
   ListOrdered,
-  Lasso,
-  Minus,
   MoreHorizontal,
   Moon,
   MousePointer2,
   PanelLeft,
   Plus,
-  Redo2,
   Share2,
-  Shapes,
   Sigma,
-  Square,
-  StickyNote,
   Table2,
   Trash2,
   Type,
-  Undo2,
   Upload,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import {
   NOTEBOOK_TEMPLATES,
+  isNotebookTemplateId,
   type NotebookTemplateId,
 } from "@/lib/notebook-options";
 import type {
@@ -50,6 +46,29 @@ import type {
   NotebookElementKind,
   NotebookPageDocument,
 } from "@/lib/notebook-elements";
+import {
+  addElementToolSchema,
+  createPageToolSchema,
+  updateElementToolSchema,
+  type AgentAction,
+  type AgentMessage,
+  type AgentPreviewAction,
+} from "@/lib/notebooks/elements";
+import { createNotebookElement, markdownToElementInputs } from "@/lib/notebooks/element-factory";
+import {
+  NotebookToolTray,
+  type DrawingTool,
+  type EraserMode,
+  type NotebookTool,
+  type ShapeKind,
+  type ToolSettings,
+} from "@/components/notebooks/notebook-tool-tray";
+import { AgentSidebar } from "@/components/notebooks/agent-sidebar";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 
 type NotebookEditorProps = {
   notebook: {
@@ -60,15 +79,29 @@ type NotebookEditorProps = {
   };
 };
 
-type Tool = "select" | "hand" | "lasso" | "text" | "sticky" | "shape";
-type ShapeKind = "rectangle" | "ellipse" | "line" | "arrow";
 type SaveStatus = "saved" | "saving" | "error";
 type Point = { x: number; y: number };
+type StrokePoint = Point & { p: number };
+type DrawingPreview = {
+  pageId: string;
+  tool: DrawingTool;
+  color: string;
+  size: number;
+  opacity: number;
+  points: StrokePoint[];
+};
 type Gesture = {
-  mode: "move" | "resize" | "pan" | "lasso";
+  mode: "move" | "resize" | "pan" | "lasso" | "draw" | "erase";
   start: Point;
   pageId?: string;
   elementId?: string;
+  tool?: DrawingTool;
+  points?: StrokePoint[];
+  historyCaptured?: boolean;
+  eraserMode?: EraserMode;
+  eraserSize?: number;
+  eraserPoints?: Point[];
+  strokeSettings?: ToolSettings[DrawingTool];
   original?: Pick<NotebookElement, "x" | "y" | "width" | "height">;
   scrollLeft?: number;
   scrollTop?: number;
@@ -80,11 +113,216 @@ const STICKY_COLORS = ["#fff2a8", "#ffd9d3", "#d9f0df", "#dce9ff", "#f0ddff"];
 const SUPPORTED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"];
 const TOOLS = [
   { id: "select", label: "Select", shortcut: "V", icon: MousePointer2 },
-  { id: "hand", label: "Hand", shortcut: "H", icon: Hand },
-  { id: "lasso", label: "Lasso", shortcut: "L", icon: Lasso },
+  { id: "hand", label: "Hand", shortcut: "Space", icon: Hand },
   { id: "text", label: "Text", shortcut: "T", icon: Type },
-  { id: "sticky", label: "Sticky", shortcut: "N", icon: StickyNote },
 ] as const;
+
+const INITIAL_TOOL_SETTINGS: ToolSettings = {
+  pen: { color: "#28372d", size: 3, opacity: 1 },
+  pencil: { color: "#4b5148", size: 4, opacity: 1 },
+  highlighter: { color: "#f0ca55", size: 22, opacity: 0.36 },
+  eraser: { color: "#c5c9c2", size: 18, opacity: 1 },
+};
+
+function strokePaths(data: NotebookElementData): StrokePoint[][] {
+  if (!Array.isArray(data.paths)) return [];
+  return data.paths.flatMap((path) => {
+    if (!Array.isArray(path)) return [];
+    return [path.flatMap((point) => {
+      if (
+        typeof point !== "object" || point === null ||
+        typeof (point as StrokePoint).x !== "number" ||
+        typeof (point as StrokePoint).y !== "number"
+      ) return [];
+      const strokePoint = point as StrokePoint;
+      return [{ x: strokePoint.x, y: strokePoint.y, p: typeof strokePoint.p === "number" ? strokePoint.p : 0.5 }];
+    })];
+  });
+}
+
+function StrokeGraphic({
+  paths,
+  tool,
+  color,
+  size,
+  opacity,
+  width,
+  height,
+}: {
+  paths: StrokePoint[][];
+  tool: DrawingTool;
+  color: string;
+  size: number;
+  opacity: number;
+  width: number;
+  height: number;
+}) {
+  return (
+    <svg
+      className={`notebook-stroke-graphic notebook-stroke-graphic--${tool}`}
+      viewBox={`0 0 ${Math.max(1, width)} ${Math.max(1, height)}`}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      <g opacity={tool === "highlighter" ? opacity : 1}>
+        {paths.map((path, pathIndex) => {
+          if (path.length === 1) {
+            return <circle key={pathIndex} cx={path[0].x} cy={path[0].y} r={size / 2} fill={color} />;
+          }
+          return path.slice(1).map((point, index) => {
+            const previous = path[index];
+            const pressureSize = tool === "pen" ? size * (0.32 + ((previous.p + point.p) / 2) * 1.15) : size;
+            return (
+              <g key={`${pathIndex}-${index}`}>
+                <line
+                  x1={previous.x}
+                  y1={previous.y}
+                  x2={point.x}
+                  y2={point.y}
+                  stroke={color}
+                  strokeWidth={pressureSize}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {tool === "pencil" && (
+                  <line
+                    x1={previous.x}
+                    y1={previous.y}
+                    x2={point.x}
+                    y2={point.y}
+                    stroke="#fff"
+                    strokeWidth={Math.max(0.7, size * 0.18)}
+                    strokeDasharray="1 3"
+                    strokeLinecap="round"
+                    opacity=".28"
+                  />
+                )}
+              </g>
+            );
+          });
+        })}
+      </g>
+    </svg>
+  );
+}
+
+function pointSegmentDistance(point: Point, start: Point, end: Point) {
+  const deltaX = end.x - start.x;
+  const deltaY = end.y - start.y;
+  const lengthSquared = deltaX * deltaX + deltaY * deltaY;
+  const projection = lengthSquared === 0
+    ? 0
+    : Math.max(0, Math.min(1, ((point.x - start.x) * deltaX + (point.y - start.y) * deltaY) / lengthSquared));
+  return Math.hypot(point.x - (start.x + projection * deltaX), point.y - (start.y + projection * deltaY));
+}
+
+function distanceToPath(point: Point, path: Point[]) {
+  if (path.length === 1) return Math.hypot(point.x - path[0].x, point.y - path[0].y);
+  return Math.min(...path.slice(1).map((current, index) => pointSegmentDistance(point, path[index], current)));
+}
+
+function makeStrokeElement(
+  points: StrokePoint[],
+  tool: DrawingTool,
+  settings: ToolSettings[DrawingTool],
+): NotebookElement {
+  const padding = Math.max(2, settings.size);
+  const left = Math.max(0, Math.min(...points.map((point) => point.x)) - padding);
+  const top = Math.max(0, Math.min(...points.map((point) => point.y)) - padding);
+  const right = Math.min(PAGE_WIDTH, Math.max(...points.map((point) => point.x)) + padding);
+  const bottom = Math.min(PAGE_HEIGHT, Math.max(...points.map((point) => point.y)) + padding);
+  const width = Math.max(1, right - left);
+  const height = Math.max(1, bottom - top);
+  return {
+    id: crypto.randomUUID(),
+    kind: "stroke",
+    x: left,
+    y: top,
+    width,
+    height,
+    data: {
+      tool,
+      color: settings.color,
+      size: settings.size,
+      opacity: settings.opacity,
+      paths: [points.map((point) => ({
+        x: Number((point.x - left).toFixed(2)),
+        y: Number((point.y - top).toFixed(2)),
+        p: Number(point.p.toFixed(3)),
+      }))],
+    },
+  };
+}
+
+function eraseStrokes(
+  elements: NotebookElement[],
+  eraserPath: Point[],
+  mode: EraserMode,
+  radius: number,
+) {
+  let changed = false;
+  const next = elements.flatMap((element) => {
+    if (element.kind !== "stroke") return [element];
+    const paths = strokePaths(element.data);
+    const size = typeof element.data.size === "number" ? element.data.size : 2;
+    if (mode === "stroke") {
+      const intersects = paths.some((path) => {
+        const absolutePath = path.map((point) => ({ x: point.x + element.x, y: point.y + element.y }));
+        return eraserPath.some((eraserPoint) => distanceToPath(eraserPoint, absolutePath) <= radius + size / 2);
+      });
+      if (intersects) {
+        changed = true;
+        return [];
+      }
+      return [element];
+    }
+
+    let pathChanged = false;
+    const remainingPaths: StrokePoint[][] = [];
+    const originalPointCount = paths.reduce((total, path) => total + path.length, 0);
+    const totalLength = paths.reduce((total, path) => total + path.slice(1).reduce((pathLength, point, index) => (
+      pathLength + Math.hypot(point.x - path[index].x, point.y - path[index].y)
+    ), 0), 0);
+    const sampleSpacing = Math.max(4, totalLength / Math.max(1, 500 - originalPointCount));
+    for (const path of paths) {
+      let segment: StrokePoint[] = [];
+      const samples = path.length ? [path[0]] : [];
+      for (let index = 1; index < path.length; index += 1) {
+        const start = path[index - 1];
+        const end = path[index];
+        const length = Math.hypot(end.x - start.x, end.y - start.y);
+        const midpoint = { x: (start.x + end.x) / 2 + element.x, y: (start.y + end.y) / 2 + element.y };
+        const nearEraser = distanceToPath(midpoint, eraserPath) <= radius + size / 2 + length / 2;
+        const steps = nearEraser ? Math.ceil(length / sampleSpacing) : 1;
+        for (let step = 1; step <= steps; step += 1) {
+          const ratio = step / steps;
+          samples.push({
+            x: start.x + (end.x - start.x) * ratio,
+            y: start.y + (end.y - start.y) * ratio,
+            p: start.p + (end.p - start.p) * ratio,
+          });
+        }
+      }
+      for (const point of samples) {
+        const absolute = { x: point.x + element.x, y: point.y + element.y };
+        if (distanceToPath(absolute, eraserPath) <= radius + size / 2) {
+          if (segment.length) remainingPaths.push(segment);
+          segment = [];
+          pathChanged = true;
+        } else {
+          segment.push(point);
+        }
+      }
+      if (segment.length) remainingPaths.push(segment);
+    }
+    if (!pathChanged) return [element];
+    changed = true;
+    return remainingPaths.length
+      ? [{ ...element, data: { ...element.data, paths: remainingPaths } }]
+      : [];
+  });
+  return changed ? next : elements;
+}
 
 function getTemplateName(templateId: NotebookTemplateId) {
   return NOTEBOOK_TEMPLATES.find((template) => template.id === templateId)?.name
@@ -116,6 +354,7 @@ function initialElement(
     ellipse: [190, 130],
     line: [210, 8],
     arrow: [210, 12],
+    stroke: [100, 8],
     image: [250, 190],
     file: [250, 94],
     table: [310, 170],
@@ -192,6 +431,27 @@ function updatePageElements(
     : page);
 }
 
+function applyAgentPreviewActions(
+  pages: NotebookPageDocument[],
+  actions: AgentPreviewAction[],
+) {
+  return actions.reduce<NotebookPageDocument[]>((current, action) => {
+    if (action.type === "add_element") {
+      return updatePageElements(current, action.pageId, (elements) => [...elements, action.element]);
+    }
+    if (action.type === "update_element") {
+      const page = current.find((item) => item.elements.some((element) => element.id === action.elementId));
+      if (!page) return current;
+      return updatePageElements(current, page.id, (elements) =>
+        elements.map((element) => element.id === action.elementId
+          ? { ...element, data: { ...element.data, ...action.data } }
+          : element),
+      );
+    }
+    return [...current, action.page];
+  }, pages);
+}
+
 function ElementContents({
   element,
   notebookId,
@@ -234,6 +494,22 @@ function ElementContents({
         </div>
         {textArea("Your note…")}
       </div>
+    );
+  }
+  if (element.kind === "stroke") {
+    const tool = element.data.tool === "pencil" || element.data.tool === "highlighter"
+      ? element.data.tool
+      : "pen";
+    return (
+      <StrokeGraphic
+        paths={strokePaths(element.data)}
+        tool={tool}
+        color={typeof element.data.color === "string" ? element.data.color : "#28372d"}
+        size={typeof element.data.size === "number" ? element.data.size : 3}
+        opacity={typeof element.data.opacity === "number" ? element.data.opacity : 1}
+        width={element.width}
+        height={element.height}
+      />
     );
   }
   if (element.kind === "rectangle" || element.kind === "ellipse" || element.kind === "line" || element.kind === "arrow") {
@@ -312,13 +588,19 @@ function ElementContents({
   }
   if (element.kind === "table") {
     const cells = Array.isArray(element.data.cells) ? element.data.cells.map(String) : Array.from({ length: 9 }, () => "");
+    const columns = typeof element.data.columns === "number"
+      ? Math.max(1, Math.min(6, element.data.columns))
+      : 3;
+    const rows = typeof element.data.rows === "number"
+      ? Math.max(1, Math.min(12, element.data.rows))
+      : 3;
     return (
       <table className="notebook-element-table" aria-label="Editable table">
         <tbody>
-          {[0, 1, 2].map((row) => (
+          {Array.from({ length: rows }, (_, row) => (
             <tr key={row}>
-              {[0, 1, 2].map((column) => {
-                const index = row * 3 + column;
+              {Array.from({ length: columns }, (_, column) => {
+                const index = row * columns + column;
                 return (
                   <td key={column}>
                     <input
@@ -327,7 +609,7 @@ function ElementContents({
                       onChange={(event) => {
                         const next = [...cells];
                         next[index] = event.currentTarget.value;
-                        onChange({ ...element.data, cells: next });
+                        onChange({ ...element.data, cells: next, rows, columns });
                       }}
                     />
                   </td>
@@ -411,7 +693,9 @@ function NotebookPageSurface({
   notebookId,
   selectedIds,
   tool,
+  drawingPreview,
   onAddElement,
+  onDrawingStart,
   onStartGesture,
   onSelect,
   onChangeElement,
@@ -420,13 +704,16 @@ function NotebookPageSurface({
   onResizeStart,
   overlayRef,
   lassoRect,
+  previewElementIds,
 }: {
   page: NotebookPageDocument;
   pageNumber: number;
   notebookId: number;
   selectedIds: string[];
-  tool: Tool;
+  tool: NotebookTool;
+  drawingPreview: DrawingPreview | null;
   onAddElement: (point: Point, pageId: string) => void;
+  onDrawingStart: (event: React.PointerEvent, pageId: string) => void;
   onStartGesture: (event: React.PointerEvent, element: NotebookElement, pageId: string) => void;
   onSelect: (ids: string[]) => void;
   onChangeElement: (id: string, data: NotebookElementData) => void;
@@ -435,6 +722,7 @@ function NotebookPageSurface({
   onResizeStart: (event: React.PointerEvent, element: NotebookElement, pageId: string) => void;
   overlayRef: (element: HTMLDivElement | null) => void;
   lassoRect: { left: number; top: number; width: number; height: number } | null;
+  previewElementIds: Set<string>;
 }) {
   const templateName = getTemplateName(page.templateId);
   const active = page.elements;
@@ -463,6 +751,11 @@ function NotebookPageSurface({
       <div
         className={`notebook-elements-layer tool-${tool}`}
         ref={overlayRef}
+        onPointerDownCapture={(event) => {
+          if (tool === "pen" || tool === "pencil" || tool === "highlighter" || tool === "eraser") {
+            onDrawingStart(event, page.id);
+          }
+        }}
         onPointerDown={(event) => {
           if (event.target !== event.currentTarget) {
             return;
@@ -483,7 +776,7 @@ function NotebookPageSurface({
           const selected = selectedIds.includes(element.id);
           return (
             <div
-              className={`notebook-element notebook-element--${element.kind}${selected ? " is-selected" : ""}`}
+              className={`notebook-element notebook-element--${element.kind}${selected ? " is-selected" : ""}${previewElementIds.has(element.id) ? " is-ai-preview" : ""}`}
               key={element.id}
               style={{
                 left: `${element.x / PAGE_WIDTH * 100}%`,
@@ -492,6 +785,10 @@ function NotebookPageSurface({
                 height: `${element.height / PAGE_HEIGHT * 100}%`,
               }}
               onPointerDown={(event) => {
+                if (previewElementIds.has(element.id)) {
+                  event.stopPropagation();
+                  return;
+                }
                 if (tool === "select" && !(event.target instanceof Element && event.target.closest("a, button"))) {
                   onStartGesture(event, element, page.id);
                 } else if (tool === "lasso" || tool === "hand") {
@@ -505,8 +802,12 @@ function NotebookPageSurface({
               <ElementContents
                 element={element}
                 notebookId={notebookId}
-                onChange={(data) => onChangeElement(element.id, data)}
-                onChecklistChange={(index, checked) => onChecklistChange(element.id, index, checked)}
+                onChange={(data) => {
+                  if (!previewElementIds.has(element.id)) onChangeElement(element.id, data);
+                }}
+                onChecklistChange={(index, checked) => {
+                  if (!previewElementIds.has(element.id)) onChecklistChange(element.id, index, checked);
+                }}
               />
               {selected && tool === "select" && (
                 <>
@@ -517,9 +818,63 @@ function NotebookPageSurface({
             </div>
           );
         })}
+        {drawingPreview?.pageId === page.id && (
+          <StrokeGraphic
+            paths={[drawingPreview.points]}
+            tool={drawingPreview.tool}
+            color={drawingPreview.color}
+            size={drawingPreview.size}
+            opacity={drawingPreview.opacity}
+            width={PAGE_WIDTH}
+            height={PAGE_HEIGHT}
+          />
+        )}
         {lassoRect && <div className="notebook-lasso-box" style={{ left: `${lassoRect.left / PAGE_WIDTH * 100}%`, top: `${lassoRect.top / PAGE_HEIGHT * 100}%`, width: `${lassoRect.width / PAGE_WIDTH * 100}%`, height: `${lassoRect.height / PAGE_HEIGHT * 100}%` }} />}
       </div>
     </article>
+  );
+}
+
+function PageThumbnail({ page }: { page: NotebookPageDocument }) {
+  return (
+    <span className={`notebook-page-thumbnail notebook-page-thumbnail--${page.templateId}`}>
+      <i /><i /><i />
+      {page.elements.filter((element) => element.kind === "stroke").map((element) => {
+        const tool = element.data.tool === "pencil" || element.data.tool === "highlighter"
+          ? element.data.tool
+          : "pen";
+        const paths = strokePaths(element.data);
+        return (
+          <svg
+            key={element.id}
+            className="notebook-page-thumbnail-stroke"
+            style={{
+              left: `${element.x / PAGE_WIDTH * 100}%`,
+              top: `${element.y / PAGE_HEIGHT * 100}%`,
+              width: `${element.width / PAGE_WIDTH * 100}%`,
+              height: `${element.height / PAGE_HEIGHT * 100}%`,
+            }}
+            viewBox={`0 0 ${Math.max(1, element.width)} ${Math.max(1, element.height)}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <g opacity={tool === "highlighter" && typeof element.data.opacity === "number" ? element.data.opacity : 1}>
+              {paths.map((path, index) => (
+                <polyline
+                  key={index}
+                  points={path.map((point) => `${point.x},${point.y}`).join(" ")}
+                  fill="none"
+                  stroke={typeof element.data.color === "string" ? element.data.color : "#28372d"}
+                  strokeWidth={Math.max(8, Number(element.data.size ?? 3) * 2)}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ))}
+            </g>
+          </svg>
+        );
+      })}
+    </span>
   );
 }
 
@@ -529,19 +884,28 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
   const [activePageId, setActivePageId] = useState(notebook.pages[0]?.id ?? "");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [tool, setTool] = useState<Tool>("select");
+  const [tool, setTool] = useState<NotebookTool>("select");
   const [shapeKind, setShapeKind] = useState<ShapeKind>("rectangle");
+  const [stickyColor, setStickyColor] = useState(STICKY_COLORS[0]);
+  const [toolSettings, setToolSettings] = useState<ToolSettings>(INITIAL_TOOL_SETTINGS);
+  const [eraserMode, setEraserMode] = useState<EraserMode>("stroke");
+  const [drawingPreview, setDrawingPreview] = useState<DrawingPreview | null>(null);
   const [zoom, setZoom] = useState(100);
   const [notice, setNotice] = useState("");
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
+  const [agentActions, setAgentActions] = useState<AgentPreviewAction[]>([]);
   const [lassoRect, setLassoRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const pagesRef = useRef(pages);
   const selectedIdsRef = useRef(selectedIds);
   const undoStack = useRef<NotebookPageDocument[][]>([]);
   const redoStack = useRef<NotebookPageDocument[][]>([]);
+  const agentActionsRef = useRef(agentActions);
+  const agentPanelRef = useRef<PanelImperativeHandle | null>(null);
   const copiedElements = useRef<NotebookElement[]>([]);
   const pasteOffset = useRef(0);
   const dirtyRef = useRef(false);
@@ -555,12 +919,29 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
   const overlayRefs = useRef(new Map<string, HTMLDivElement>());
   const imageInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const activePage = pages.find((page) => page.id === activePageId) ?? pages[0];
   const activeTool = spaceHeld ? "hand" : tool;
+  const projectedPages = useMemo(
+    () => applyAgentPreviewActions(pages, agentActions),
+    [agentActions, pages],
+  );
+  const activePage = projectedPages.find((page) => page.id === activePageId) ?? projectedPages[0];
+  const previewElementIds = new Set(agentActions.flatMap((action) =>
+    action.type === "add_element"
+      ? [action.element.id]
+      : action.type === "update_element"
+        ? [action.elementId]
+        : action.page.elements.map((element) => element.id),
+  ));
 
   useEffect(() => {
     pagesRef.current = pages;
   }, [pages]);
+  useEffect(() => {
+    agentActionsRef.current = agentActions;
+  }, [agentActions]);
+  useLayoutEffect(() => {
+    agentPanelRef.current?.collapse();
+  }, []);
   useEffect(() => {
     selectedIdsRef.current = selectedIds;
   }, [selectedIds]);
@@ -571,19 +952,23 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
     setSaveStatus("saving");
   }, []);
 
-  const commitPages = useCallback((update: (current: NotebookPageDocument[]) => NotebookPageDocument[]) => {
-    const current = pagesRef.current;
-    const next = update(current);
-    if (next === current) return;
-    undoStack.current.push(clonePages(current));
+  const pushUndoSnapshot = useCallback(() => {
+    undoStack.current.push(clonePages(pagesRef.current));
     if (undoStack.current.length > 100) undoStack.current.shift();
     setCanUndo(true);
     redoStack.current = [];
     setCanRedo(false);
+  }, []);
+
+  const commitPages = useCallback((update: (current: NotebookPageDocument[]) => NotebookPageDocument[]) => {
+    const current = pagesRef.current;
+    const next = update(current);
+    if (next === current) return;
+    pushUndoSnapshot();
     pagesRef.current = next;
     setPages(next);
     markDirty();
-  }, [markDirty]);
+  }, [markDirty, pushUndoSnapshot]);
 
   const changeElementData = useCallback((id: string, data: NotebookElementData) => {
     const page = pagesRef.current.find((item) => item.elements.some((element) => element.id === id));
@@ -647,7 +1032,8 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
   }, [pages]);
 
   useEffect(() => {
-    pageRefs.current.get(activePageId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+    pageRefs.current.get(activePageId)?.scrollIntoView({ behavior, block: "center" });
   }, [activePageId]);
 
   const undo = useCallback(() => {
@@ -743,8 +1129,18 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
       }
       if (modifier || event.altKey) return;
       switch (event.key.toLowerCase()) {
+        case "escape":
+          gestureRef.current = null;
+          setDrawingPreview(null);
+          setLassoRect(null);
+          setTool("select");
+          setSpaceHeld(false);
+          break;
         case "v": setTool("select"); break;
-        case "h": setTool("hand"); break;
+        case "p": setTool("pen"); break;
+        case "b": setTool("pencil"); break;
+        case "h": setTool("highlighter"); break;
+        case "e": setTool("eraser"); break;
         case "l": setTool("lasso"); break;
         case "t": setTool("text"); break;
         case "n": setTool("sticky"); break;
@@ -775,15 +1171,276 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
     };
   }, []);
 
+  const eraseAt = useCallback((gesture: Gesture, point: Point) => {
+    if (!gesture.pageId || !gesture.eraserPoints || !gesture.eraserMode) return;
+    const previous = gesture.eraserPoints[gesture.eraserPoints.length - 1];
+    if (Math.hypot(point.x - previous.x, point.y - previous.y) > 0.6) {
+      gesture.eraserPoints.push(point);
+    }
+    const page = pagesRef.current.find((item) => item.id === gesture.pageId);
+    if (!page) return;
+    const nextElements = eraseStrokes(
+      page.elements,
+      gesture.eraserPoints,
+      gesture.eraserMode,
+      (gesture.eraserSize ?? 12) / 2,
+    );
+    if (nextElements === page.elements) return;
+    const nextPages = updatePageElements(pagesRef.current, gesture.pageId, () => nextElements);
+    if (!gesture.historyCaptured) {
+      pushUndoSnapshot();
+      gesture.historyCaptured = true;
+    }
+    pagesRef.current = nextPages;
+    setPages(nextPages);
+    markDirty();
+  }, [markDirty, pushUndoSnapshot]);
+
+  const startDrawing = useCallback((event: React.PointerEvent, pageId: string) => {
+    if (
+      event.button !== 0 ||
+      (activeTool !== "pen" && activeTool !== "pencil" && activeTool !== "highlighter" && activeTool !== "eraser")
+    ) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const point = getPoint(event, pageId);
+    setActivePageId(pageId);
+    setSelectedIds([]);
+    if (activeTool === "eraser") {
+      const settings = toolSettings.eraser;
+      const gesture: Gesture = {
+        mode: "erase",
+        pageId,
+        start: point,
+        eraserMode,
+        eraserSize: settings.size,
+        eraserPoints: [point],
+      };
+      gestureRef.current = gesture;
+      eraseAt(gesture, point);
+      return;
+    }
+
+    const settings = toolSettings[activeTool];
+    const strokePoint = { ...point, p: event.pressure > 0 ? event.pressure : 0.5 };
+    gestureRef.current = {
+      mode: "draw",
+      pageId,
+      start: point,
+      tool: activeTool,
+      points: [strokePoint],
+      strokeSettings: { ...settings },
+    };
+    setDrawingPreview({
+      pageId,
+      tool: activeTool,
+      ...settings,
+      points: [strokePoint],
+    });
+  }, [activeTool, eraseAt, eraserMode, getPoint, toolSettings]);
+
   const addElementAt = useCallback((point: Point, kind?: NotebookElementKind, data?: NotebookElementData, pageId = activePage?.id) => {
     if (!pageId) return;
     const elementKind = kind ?? (tool === "text" ? "text" : tool === "sticky" ? "sticky" : shapeKind);
-    const element = initialElement(elementKind, point.x, point.y, data);
+    const element = initialElement(elementKind, point.x, point.y, elementKind === "sticky"
+      ? { color: stickyColor, ...data }
+      : data);
     commitPages((current) => updatePageElements(current, pageId, (elements) => [...elements, element]));
     setActivePageId(pageId);
     setSelectedIds([element.id]);
     setTool("select");
-  }, [activePage, commitPages, shapeKind, tool]);
+  }, [activePage, commitPages, shapeKind, stickyColor, tool]);
+
+  const stageAgentAction = useCallback((action: AgentAction) => {
+    const currentActions = agentActionsRef.current;
+    if (currentActions.length >= 30) {
+      setNotice("Keep or discard the current AI preview before staging more changes.");
+      return;
+    }
+    const projected = applyAgentPreviewActions(pagesRef.current, currentActions);
+
+    if (action.type === "add_element") {
+      const parsed = addElementToolSchema.safeParse(action.input);
+      if (!parsed.success) {
+        setNotice("The AI returned an invalid element preview.");
+        return;
+      }
+      const pageId = parsed.data.pageId ?? activePageId;
+      const page = projected.find((item) => item.id === pageId);
+      if (!page) {
+        setNotice("The AI tried to add an element to a page that no longer exists.");
+        return;
+      }
+      const { kind, text, title, language, cells, rows, columns, color } = parsed.data;
+      const data: NotebookElementData = {};
+      if (text !== undefined) data.text = text;
+      if (title !== undefined) data.title = title;
+      if (language !== undefined) data.language = language;
+      if (cells !== undefined) data.cells = cells;
+      if (rows !== undefined) data.rows = rows;
+      if (columns !== undefined) data.columns = columns;
+      if (color !== undefined) data.color = color;
+      const element = createNotebookElement(kind, data, page.elements, action.elementId);
+      if (!element) {
+        setNotice("There is no free space on that page. Ask the agent to create a new page first.");
+        return;
+      }
+      const next = [...currentActions, { type: "add_element", pageId, element } satisfies AgentPreviewAction];
+      setSelectedIds([]);
+      agentActionsRef.current = next;
+      setAgentActions(next);
+      return;
+    }
+
+    if (action.type === "update_element") {
+      const parsed = updateElementToolSchema.safeParse(action.input);
+      if (!parsed.success) {
+        setNotice("The AI returned an invalid element update.");
+        return;
+      }
+      const element = projected.flatMap((page) => page.elements)
+        .find((item) => item.id === parsed.data.elementId);
+      if (!element) {
+        setNotice("The AI tried to update an element that no longer exists.");
+        return;
+      }
+      const { elementId, ...changes } = parsed.data;
+      const nextData: NotebookElementData = {};
+      if (changes.text !== undefined) nextData.text = changes.text;
+      if (changes.title !== undefined) nextData.title = changes.title;
+      if (changes.language !== undefined) nextData.language = changes.language;
+      if (changes.cells !== undefined) nextData.cells = changes.cells;
+      if (changes.rows !== undefined) nextData.rows = changes.rows;
+      if (changes.columns !== undefined) nextData.columns = changes.columns;
+      if (changes.color !== undefined) nextData.color = changes.color;
+      const next = [...currentActions, {
+        type: "update_element",
+        elementId,
+        data: nextData,
+      } satisfies AgentPreviewAction];
+      setSelectedIds([]);
+      agentActionsRef.current = next;
+      setAgentActions(next);
+      return;
+    }
+
+    const parsed = createPageToolSchema.safeParse(action.input);
+    if (!parsed.success || (parsed.data.templateId && !isNotebookTemplateId(parsed.data.templateId))) {
+      setNotice("The AI returned an invalid page preview.");
+      return;
+    }
+    if (projected.length >= 100) {
+      setNotice("This notebook already has the maximum of 100 pages.");
+      return;
+    }
+    const page: NotebookPageDocument = {
+      id: action.pageId,
+      templateId: parsed.data.templateId && isNotebookTemplateId(parsed.data.templateId)
+        ? parsed.data.templateId
+        : notebook.templateId,
+      elements: [],
+    };
+    if (parsed.data.title) {
+      const heading = createNotebookElement("text", { text: parsed.data.title }, page.elements);
+      if (heading) page.elements.push(heading);
+    }
+    const next = [...currentActions, { type: "create_page", page } satisfies AgentPreviewAction];
+    setSelectedIds([]);
+    agentActionsRef.current = next;
+    setAgentActions(next);
+  }, [activePageId, notebook.templateId]);
+
+  const stageAgentMarkdown = useCallback((
+    markdown: string,
+    kind?: "text" | "sticky",
+  ) => {
+    const currentActions = agentActionsRef.current;
+    const nextActions = [...currentActions];
+    let projected = applyAgentPreviewActions(pagesRef.current, currentActions);
+    let targetPageId = activePageId;
+    const blocks = kind
+      ? [{ kind, data: { text: markdown } } as const]
+      : markdownToElementInputs(markdown);
+    if (!blocks.length) {
+      setNotice("There was no notebook content to add.");
+      return;
+    }
+    if (nextActions.length + blocks.length > 30) {
+      setNotice("This reply contains too many separate blocks. Add a shorter selection or reply.");
+      return;
+    }
+
+    for (const block of blocks) {
+      let page = projected.find((item) => item.id === targetPageId);
+      if (!page) {
+        page = projected[0];
+        targetPageId = page?.id ?? "";
+      }
+      let element = page
+        ? createNotebookElement(block.kind, block.data, page.elements)
+        : null;
+      if (!element) {
+        if (projected.length >= 100) {
+          setNotice("There is not enough free space to preview this reply.");
+          break;
+        }
+        const nextPage: NotebookPageDocument = {
+          id: crypto.randomUUID(),
+          templateId: notebook.templateId,
+          elements: [],
+        };
+        nextActions.push({ type: "create_page", page: nextPage });
+        projected = applyAgentPreviewActions(projected, [{ type: "create_page", page: nextPage }]);
+        targetPageId = nextPage.id;
+        page = nextPage;
+        element = createNotebookElement(block.kind, block.data, page.elements);
+      }
+      if (!page || !element) {
+        setNotice("The AI reply could not be placed on the notebook page.");
+        break;
+      }
+      const addAction: AgentPreviewAction = { type: "add_element", pageId: page.id, element };
+      nextActions.push(addAction);
+      projected = applyAgentPreviewActions(projected, [addAction]);
+    }
+    setSelectedIds([]);
+    agentActionsRef.current = nextActions;
+    setAgentActions(nextActions);
+    setNotice("");
+  }, [activePageId, notebook.templateId]);
+
+  const keepAgentPreview = useCallback(() => {
+    const actions = agentActionsRef.current;
+    if (!actions.length) return;
+    const updated = applyAgentPreviewActions(pagesRef.current, actions);
+    commitPages(() => updated);
+    const lastAdded = [...actions].reverse().find((action) =>
+      action.type === "add_element" || action.type === "create_page",
+    );
+    if (lastAdded) {
+      setActivePageId(lastAdded.type === "add_element" ? lastAdded.pageId : lastAdded.page.id);
+    }
+    agentActionsRef.current = [];
+    setAgentActions([]);
+    setSelectedIds([]);
+    setNotice("AI changes added to the notebook.");
+  }, [commitPages]);
+
+  const discardAgentPreview = useCallback(() => {
+    agentActionsRef.current = [];
+    setAgentActions([]);
+    setNotice("AI preview discarded.");
+  }, []);
+
+  const toggleAgentPanel = useCallback(() => {
+    if (agentOpen) {
+      agentPanelRef.current?.collapse();
+      setAgentOpen(false);
+    } else {
+      agentPanelRef.current?.expand();
+      setAgentOpen(true);
+    }
+  }, [agentOpen]);
 
   const startGesture = useCallback((event: React.PointerEvent, element: NotebookElement, pageId: string, mode: "move" | "resize" = "move") => {
     if (tool !== "select") return;
@@ -832,6 +1489,26 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
       }
       if (!gesture.pageId) return;
       const point = getPoint(event, gesture.pageId);
+      if (gesture.mode === "draw" && gesture.points && gesture.tool && gesture.strokeSettings) {
+        const previous = gesture.points[gesture.points.length - 1];
+        if (Math.hypot(point.x - previous.x, point.y - previous.y) > 0.7) {
+          if (gesture.points.length >= 500) {
+            gesture.points = gesture.points.filter((_, index) => index % 2 === 0);
+          }
+          gesture.points.push({ ...point, p: event.pressure > 0 ? event.pressure : 0.5 });
+          setDrawingPreview({
+            pageId: gesture.pageId,
+            tool: gesture.tool,
+            ...gesture.strokeSettings,
+            points: [...gesture.points],
+          });
+        }
+        return;
+      }
+      if (gesture.mode === "erase") {
+        eraseAt(gesture, point);
+        return;
+      }
       if (gesture.mode === "lasso") {
         setLassoRect({
           left: Math.min(gesture.start.x, point.x),
@@ -875,7 +1552,25 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
           element.y + element.height > top
         )).map((element) => element.id) ?? []);
       }
+      if (gesture.mode === "draw" && gesture.pageId && gesture.tool && gesture.points && gesture.strokeSettings) {
+        const pageId = gesture.pageId;
+        const point = getPoint(event, pageId);
+        const previous = gesture.points[gesture.points.length - 1];
+        if (Math.hypot(point.x - previous.x, point.y - previous.y) > 0.2) {
+          if (gesture.points.length >= 500) {
+            gesture.points = gesture.points.filter((_, index) => index % 2 === 0);
+          }
+          gesture.points.push({ ...point, p: event.pressure > 0 ? event.pressure : 0.5 });
+        }
+        const element = makeStrokeElement(gesture.points, gesture.tool, gesture.strokeSettings);
+        commitPages((current) => updatePageElements(current, pageId, (elements) => [...elements, element]));
+        setActivePageId(pageId);
+      }
+      if (gesture.mode === "erase" && gesture.pageId) {
+        eraseAt(gesture, getPoint(event, gesture.pageId));
+      }
       gestureRef.current = null;
+      setDrawingPreview(null);
       setLassoRect(null);
     };
     window.addEventListener("pointermove", onMove);
@@ -884,7 +1579,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
     };
-  }, [getPoint, markDirty]);
+  }, [commitPages, eraseAt, getPoint, markDirty]);
 
   const onCanvasPointerDown = (event: React.PointerEvent, pageId: string) => {
     if (activeTool === "hand") {
@@ -1022,21 +1717,6 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
                 <Icon size={17} aria-hidden="true" /><span>{label}</span><kbd>{shortcut}</kbd>
               </button>
             ))}
-            <details className="notebook-shape-menu">
-              <summary className={`notebook-editor-tool${tool === "shape" ? " is-selected" : ""}`} title="Shapes · S" aria-label="Shapes tool (S)"><Shapes size={17} /><span>Shapes</span><kbd>S</kbd></summary>
-              <div className="notebook-shape-menu-content">
-                {([
-                  ["rectangle", "Rectangle", Square],
-                  ["ellipse", "Ellipse", Circle],
-                  ["line", "Line", Minus],
-                  ["arrow", "Arrow", ArrowRight],
-                ] as const).map(([kind, label, Icon]) => (
-                  <button key={kind} type="button" className={shapeKind === kind ? "is-selected" : ""} onClick={() => { setShapeKind(kind); setTool("shape"); document.querySelector(".notebook-shape-menu")?.removeAttribute("open"); }}>
-                    <Icon size={16} />{label}
-                  </button>
-                ))}
-              </div>
-            </details>
           </div>
           <span className="notebook-editor-tool-divider" aria-hidden="true" />
           <div className="notebook-editor-tool-group">
@@ -1048,10 +1728,6 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
         </nav>
 
         <div className="notebook-editor-header-right">
-          <div className="notebook-edit-history" aria-label="Edit history">
-            <button className="notebook-editor-icon-button" type="button" title="Undo · ⌘Z" aria-label="Undo" disabled={!canUndo} onClick={undo}><Undo2 size={17} /></button>
-            <button className="notebook-editor-icon-button" type="button" title="Redo · ⇧⌘Z" aria-label="Redo" disabled={!canRedo} onClick={redo}><Redo2 size={17} /></button>
-          </div>
           {selectedIds.length > 0 && (
             <div className="notebook-edit-history" aria-label="Selected element actions">
               <button className="notebook-editor-icon-button" type="button" title="Copy" aria-label="Copy selected elements" onClick={copySelected}><Copy size={17} /></button>
@@ -1065,6 +1741,21 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
           </div>
           <button className="notebook-editor-add-page" type="button" onClick={() => addPage()}><Plus size={17} /><span>New page</span></button>
           <button className="notebook-editor-share" type="button" onClick={() => void shareNotebook()}><Share2 size={16} /><span>Share</span></button>
+          {agentActions.length > 0 && (
+            <div className="notebook-agent-header-actions" aria-label="AI preview actions">
+              <button type="button" className="notebook-agent-discard" onClick={discardAgentPreview}>Discard</button>
+              <button type="button" className="notebook-agent-keep" onClick={keepAgentPreview}>Keep changes</button>
+            </div>
+          )}
+          <button
+            className={`notebook-editor-ai-agent${agentOpen ? " is-active" : ""}`}
+            type="button"
+            aria-pressed={agentOpen}
+            onClick={toggleAgentPanel}
+          >
+            <HugeiconsIcon icon={AiSparklesIcon} size={17} aria-hidden="true" />
+            <span>AI Agent</span>
+          </button>
           <details className="notebook-editor-options">
             <summary className="notebook-editor-icon-button" aria-label="More notebook options" title="More options"><MoreHorizontal size={19} /></summary>
             <div className="notebook-editor-options-menu">
@@ -1076,69 +1767,128 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
         </div>
       </header>
 
-      <div className={`notebook-editor-body${sidebarOpen ? "" : " sidebar-is-closed"}`}>
-        {sidebarOpen && (
-          <aside className="notebook-page-sidebar" aria-label="Notebook pages">
-            <div className="notebook-page-sidebar-heading"><div><span>YOUR NOTEBOOK</span><strong>Pages <small>{pages.length}</small></strong></div><button className="notebook-editor-icon-button notebook-sidebar-add" type="button" aria-label="Add a new page" onClick={() => addPage()}><Plus size={17} /></button></div>
-            <div className="notebook-page-list">
-              {pages.map((page, index) => (
-                <div className={`notebook-page-list-item${page.id === activePageId ? " is-current" : ""}`} key={page.id}>
-                  <button className="notebook-page-thumbnail-button" type="button" aria-label={`Go to page ${index + 1}`} aria-current={page.id === activePageId ? "page" : undefined} onClick={() => { setActivePageId(page.id); setSelectedIds([]); }}>
-                    <span className={`notebook-page-thumbnail notebook-page-thumbnail--${page.templateId}`}><i /><i /><i /></span>
-                    <span className="notebook-page-thumbnail-caption"><strong>Page {index + 1}</strong><small>{getTemplateName(page.templateId)}</small></span>
-                  </button>
-                  <details className="notebook-page-menu">
-                    <summary aria-label={`Options for page ${index + 1}`}><MoreHorizontal size={16} /></summary>
-                    <div className="notebook-page-menu-content">
-                      <button type="button" onClick={() => addPage(page.id)}><Plus size={14} />Add page after</button>
-                      <button type="button" onClick={() => duplicatePage(page)}><Copy size={14} />Duplicate page</button>
-                      <details className="notebook-template-menu">
-                        <summary>Change template</summary>
-                        <div>{NOTEBOOK_TEMPLATES.map((template) => <button key={template.id} className={page.templateId === template.id ? "is-selected" : ""} type="button" onClick={() => changePageTemplate(page.id, template.id)}>{template.name}</button>)}</div>
-                      </details>
-                      <button className="is-destructive" type="button" disabled={pages.length <= 1} onClick={() => deletePage(page.id)}><Trash2 size={14} />Delete page</button>
-                    </div>
-                  </details>
+      <ResizablePanelGroup className="notebook-editor-panels" orientation="horizontal">
+        <ResizablePanel
+          className="notebook-editor-main-panel"
+          defaultSize="67%"
+          minSize="38%"
+        >
+          <div className={`notebook-editor-body${sidebarOpen ? "" : " sidebar-is-closed"}`}>
+            {sidebarOpen && (
+              <aside className="notebook-page-sidebar" aria-label="Notebook pages">
+                <div className="notebook-page-sidebar-heading"><div><span>YOUR NOTEBOOK</span><strong>Pages <small>{projectedPages.length}</small></strong></div><button className="notebook-editor-icon-button notebook-sidebar-add" type="button" aria-label="Add a new page" onClick={() => addPage()}><Plus size={17} /></button></div>
+                <div className="notebook-page-list">
+                  {projectedPages.map((page, index) => {
+                    const previewPage = !pages.some((item) => item.id === page.id);
+                    return (
+                      <div className={`notebook-page-list-item${page.id === activePageId ? " is-current" : ""}${previewPage ? " is-ai-preview" : ""}`} key={page.id}>
+                        <button className="notebook-page-thumbnail-button" type="button" aria-label={`Go to page ${index + 1}`} aria-current={page.id === activePageId ? "page" : undefined} onClick={() => { setActivePageId(page.id); setSelectedIds([]); }}>
+                          <PageThumbnail page={page} />
+                          <span className="notebook-page-thumbnail-caption"><strong>Page {index + 1}</strong><small>{previewPage ? "AI preview" : getTemplateName(page.templateId)}</small></span>
+                        </button>
+                        {!previewPage && (
+                          <details className="notebook-page-menu">
+                            <summary aria-label={`Options for page ${index + 1}`}><MoreHorizontal size={16} /></summary>
+                            <div className="notebook-page-menu-content">
+                              <button type="button" onClick={() => addPage(page.id)}><Plus size={14} />Add page after</button>
+                              <button type="button" onClick={() => duplicatePage(page)}><Copy size={14} />Duplicate page</button>
+                              <details className="notebook-template-menu">
+                                <summary>Change template</summary>
+                                <div>{NOTEBOOK_TEMPLATES.map((template) => <button key={template.id} className={page.templateId === template.id ? "is-selected" : ""} type="button" onClick={() => changePageTemplate(page.id, template.id)}>{template.name}</button>)}</div>
+                              </details>
+                              <button className="is-destructive" type="button" disabled={pages.length <= 1} onClick={() => deletePage(page.id)}><Trash2 size={14} />Delete page</button>
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
-            <button className="notebook-sidebar-new-page" type="button" onClick={() => addPage()}><Plus size={15} />Add page</button>
-            <div className="notebook-page-sidebar-footer"><span className={`notebook-sidebar-status-dot is-${saveStatus}`} />{saveStatus === "saving" ? "Saving changes…" : saveStatus === "error" ? "Save failed" : "All changes saved"}</div>
-          </aside>
-        )}
+                <button className="notebook-sidebar-new-page" type="button" onClick={() => addPage()}><Plus size={15} />Add page</button>
+                <div className="notebook-page-sidebar-footer"><span className={`notebook-sidebar-status-dot is-${saveStatus}`} />{saveStatus === "saving" ? "Saving changes…" : saveStatus === "error" ? "Save failed" : "All changes saved"}</div>
+              </aside>
+            )}
 
-        <section className="notebook-workspace" aria-label="Notebook workspace">
-          <div className={`notebook-workspace-canvas${activeTool === "hand" ? " is-panning" : ""}`} ref={canvasRef}>
-            <div className="notebook-page-stack" style={{ "--page-zoom": zoom / 100 } as React.CSSProperties}>
-              {pages.map((page, index) => (
-                <div className={`notebook-page-frame${page.id === activePageId ? " is-current" : ""}`} key={page.id} ref={(element) => { if (element) pageRefs.current.set(page.id, element); else pageRefs.current.delete(page.id); }} onPointerDown={(event) => onCanvasPointerDown(event, page.id)} onClick={() => { if (page.id !== activePageId) { setActivePageId(page.id); setSelectedIds([]); } }}>
-                  <NotebookPageSurface
-                    page={page}
-                    pageNumber={index + 1}
-                    notebookId={notebook.id}
-                    selectedIds={page.id === activePageId ? selectedIds : []}
-                    tool={page.id === activePageId ? activeTool : "select"}
-                    onAddElement={(point, pageId) => addElementAt(point, undefined, undefined, pageId)}
-                    onStartGesture={startGesture}
-                    onSelect={(ids) => { setActivePageId(page.id); setSelectedIds(ids); }}
-                    onChangeElement={changeElementData}
-                    onChecklistChange={changeChecklist}
-                    onDeleteSelected={deleteSelected}
-                    onResizeStart={startResize}
-                    overlayRef={(element) => {
-                      if (element) overlayRefs.current.set(page.id, element);
-                      else overlayRefs.current.delete(page.id);
-                    }}
-                    lassoRect={page.id === activePageId ? lassoRect : null}
-                  />
-                  <span className="notebook-workspace-page-count">{String(index + 1).padStart(2, "0")}</span>
+            <section className="notebook-workspace" aria-label="Notebook workspace">
+              <div className={`notebook-workspace-canvas${activeTool === "hand" ? " is-panning" : ""}`} ref={canvasRef}>
+                <div className="notebook-page-stack" style={{ "--page-zoom": zoom / 100 } as React.CSSProperties}>
+                  {projectedPages.map((page, index) => (
+                    <div className={`notebook-page-frame${page.id === activePageId ? " is-current" : ""}`} key={page.id} ref={(element) => { if (element) pageRefs.current.set(page.id, element); else pageRefs.current.delete(page.id); }} onPointerDown={(event) => onCanvasPointerDown(event, page.id)} onClick={() => { if (page.id !== activePageId) { setActivePageId(page.id); setSelectedIds([]); } }}>
+                      <NotebookPageSurface
+                        page={page}
+                        pageNumber={index + 1}
+                        notebookId={notebook.id}
+                        selectedIds={page.id === activePageId ? selectedIds : []}
+                        tool={page.id === activePageId ? activeTool : "select"}
+                        drawingPreview={drawingPreview}
+                        onAddElement={(point, pageId) => addElementAt(point, undefined, undefined, pageId)}
+                        onDrawingStart={startDrawing}
+                        onStartGesture={startGesture}
+                        onSelect={(ids) => { setActivePageId(page.id); setSelectedIds(ids); }}
+                        onChangeElement={changeElementData}
+                        onChecklistChange={changeChecklist}
+                        onDeleteSelected={deleteSelected}
+                        onResizeStart={startResize}
+                        overlayRef={(element) => {
+                          if (element) overlayRefs.current.set(page.id, element);
+                          else overlayRefs.current.delete(page.id);
+                        }}
+                        lassoRect={page.id === activePageId ? lassoRect : null}
+                        previewElementIds={previewElementIds}
+                      />
+                      <span className="notebook-workspace-page-count">{String(index + 1).padStart(2, "0")}</span>
+                    </div>
+                  ))}
+                  <button className="notebook-end-add-page" type="button" onClick={() => addPage()}><Plus size={16} />Add another page</button>
                 </div>
-              ))}
-              <button className="notebook-end-add-page" type="button" onClick={() => addPage()}><Plus size={16} />Add another page</button>
-            </div>
+              </div>
+            </section>
           </div>
-        </section>
-      </div>
+        </ResizablePanel>
+        <ResizableHandle
+          withHandle
+          className={`notebook-agent-resize-handle${agentOpen ? "" : " is-collapsed"}`}
+        />
+        <ResizablePanel
+          className="notebook-agent-panel"
+          defaultSize="33%"
+          minSize="25%"
+          maxSize="60%"
+          collapsible
+          collapsedSize="0%"
+          panelRef={agentPanelRef}
+          aria-hidden={!agentOpen}
+          inert={!agentOpen}
+        >
+          <AgentSidebar
+            notebookId={notebook.id}
+            activePageId={activePageId}
+            pages={projectedPages}
+            messages={agentMessages}
+            onMessagesChange={setAgentMessages}
+            previewActions={agentActions}
+            onStageAction={stageAgentAction}
+            onStageMarkdown={stageAgentMarkdown}
+          />
+        </ResizablePanel>
+      </ResizablePanelGroup>
+
+      <NotebookToolTray
+        tool={tool}
+        setTool={setTool}
+        settings={toolSettings}
+        setSettings={(id, value) => setToolSettings((current) => ({ ...current, [id]: value }))}
+        eraserMode={eraserMode}
+        setEraserMode={setEraserMode}
+        stickyColor={stickyColor}
+        setStickyColor={setStickyColor}
+        shapeKind={shapeKind}
+        setShapeKind={setShapeKind}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        undo={undo}
+        redo={redo}
+      />
 
       <div className="notebook-insert-island">
         <details className="notebook-insert-menu">

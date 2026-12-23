@@ -43,6 +43,45 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isValidStrokeData(value: Record<string, unknown>, width: number, height: number) {
+  if (
+    (value.tool !== "pen" && value.tool !== "pencil" && value.tool !== "highlighter") ||
+    typeof value.color !== "string" ||
+    !/^#[0-9a-f]{6}$/i.test(value.color) ||
+    typeof value.size !== "number" ||
+    !Number.isFinite(value.size) ||
+    value.size < 1 ||
+    value.size > 44 ||
+    typeof value.opacity !== "number" ||
+    !Number.isFinite(value.opacity) ||
+    value.opacity < 0 ||
+    value.opacity > 1 ||
+    !Array.isArray(value.paths)
+  ) {
+    return false;
+  }
+  let totalPoints = 0;
+  return value.paths.length > 0 && value.paths.every((path) => {
+    if (!Array.isArray(path) || path.length === 0) return false;
+    totalPoints += path.length;
+    return path.length <= 500 && path.every((point) =>
+      isRecord(point) &&
+      typeof point.x === "number" &&
+      Number.isFinite(point.x) &&
+      point.x >= 0 &&
+      point.x <= width &&
+      typeof point.y === "number" &&
+      Number.isFinite(point.y) &&
+      point.y >= 0 &&
+      point.y <= height &&
+      typeof point.p === "number" &&
+      Number.isFinite(point.p) &&
+      point.p >= 0 &&
+      point.p <= 1,
+    );
+  }) && totalPoints <= 500;
+}
+
 function isValidPage(value: unknown) {
   if (!isRecord(value) || !UUID_PATTERN.test(String(value.id))) {
     return false;
@@ -71,6 +110,12 @@ function isValidPage(value: unknown) {
       (element.height as number) <= 0 ||
       (element.height as number) > 2000 ||
       !isRecord(element.data)
+    ) {
+      return false;
+    }
+    if (
+      element.kind === "stroke" &&
+      !isValidStrokeData(element.data, element.width as number, element.height as number)
     ) {
       return false;
     }

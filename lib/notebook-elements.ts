@@ -7,6 +7,7 @@ export const NOTEBOOK_ELEMENT_KINDS = [
   "ellipse",
   "line",
   "arrow",
+  "stroke",
   "image",
   "file",
   "table",
