@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -125,6 +126,11 @@ function NotebookCard({
             sizes="(max-width: 700px) 90vw, (max-width: 1100px) 42vw, 260px"
           />
         )}
+        <Link
+          className="notebook-card-open-link"
+          href={`/notebooks/${notebook.id}`}
+          aria-label={`Open ${notebook.name}`}
+        />
         <div className="notebook-card-cover-top">
           <span className="notebook-card-template">
             <FileText size={12} aria-hidden="true" />
@@ -255,8 +261,12 @@ export function NotebookWorkspace({
     );
     setDialogOpen(false);
     setEditingNotebook(null);
-    setStatusMessage(editingNotebook ? "Notebook renamed." : "Notebook created.");
-    router.refresh();
+    if (!editingNotebook) {
+      router.push(`/notebooks/${notebook.id}`);
+    } else {
+      setStatusMessage("Notebook renamed.");
+      router.refresh();
+    }
   }
 
   async function deleteNotebook() {
