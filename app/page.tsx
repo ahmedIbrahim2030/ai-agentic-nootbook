@@ -1,12 +1,11 @@
-import React from 'react';
-import Link from 'next/link';
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
+import { getCurrentUser, SESSION_COOKIE } from "@/lib/auth";
 
-export default function Home() {
-  return (
-    <div>
-      <h2>Hello, world!</h2>
-    </div>
-  )
+export default async function Home() {
+  const cookieStore = await cookies();
+  const user = await getCurrentUser(cookieStore.get(SESSION_COOKIE)?.value);
+  redirect(user ? "/notebooks" : "/sign-in");
 }
 
 const styles: Record<string, React.CSSProperties> = {
