@@ -33,6 +33,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { SignOutButton } from "@/components/auth/sign-out-button";
+import { UpgradeDialog } from "@/components/billing/upgrade-dialog";
 import {
   isNotebookCoverId,
   isNotebookTemplateId,
@@ -191,6 +192,7 @@ export function NotebookWorkspace({
   const [deleteError, setDeleteError] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
 
   const filteredNotebooks = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
@@ -245,6 +247,15 @@ export function NotebookWorkspace({
 
     const result = await readResponse(response);
     if (!response.ok) {
+      if (
+        !editingNotebook &&
+        isRecord(result) &&
+        result.code === "notebook_limit_reached"
+      ) {
+        setDialogOpen(false);
+        setUpgradeOpen(true);
+        return;
+      }
       throw new Error(
         responseMessage(result, "We couldn't save your notebook. Please try again."),
       );
@@ -309,12 +320,12 @@ export function NotebookWorkspace({
   return (
     <main className="notebook-home">
       <header className="notebook-home-header">
-        <a className="auth-brand" href="/" aria-label="Folio home">
+        <Link className="auth-brand" href="/" aria-label="Folio home">
           <span className="auth-brand-mark">
             <Sparkles size={18} strokeWidth={2.2} aria-hidden="true" />
           </span>
           <span>folio<span className="auth-brand-period">.</span></span>
-        </a>
+        </Link>
         <div className="notebook-header-actions">
           <label className="notebook-search">
             <Search size={17} aria-hidden="true" />
@@ -352,15 +363,15 @@ export function NotebookWorkspace({
                 </span>
               </div>
               <div className="notebook-menu-divider" />
-              <button className="notebook-menu-item" type="button">
+              <Link className="notebook-menu-item" href="/settings">
                 <Settings size={16} aria-hidden="true" />
                 <span>Settings</span>
-              </button>
-              <button className="notebook-menu-item" type="button">
+              </Link>
+              <Link className="notebook-menu-item" href="/pricing">
                 <CreditCard size={16} aria-hidden="true" />
                 <span>Pricing &amp; Billing</span>
                 <ArrowUpRight className="notebook-menu-trailing" size={14} aria-hidden="true" />
-              </button>
+              </Link>
               <button className="notebook-menu-item" type="button">
                 <Sparkles size={16} aria-hidden="true" />
                 <span>What&apos;s New</span>
@@ -472,6 +483,12 @@ export function NotebookWorkspace({
           }
         }}
         onSave={saveNotebook}
+      />
+
+      <UpgradeDialog
+        open={upgradeOpen}
+        onOpenChange={setUpgradeOpen}
+        reason="notebooks"
       />
 
       <Dialog

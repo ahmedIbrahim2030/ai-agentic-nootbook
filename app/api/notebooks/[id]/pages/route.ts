@@ -6,6 +6,7 @@ import {
   type NotebookElementKind,
 } from "@/lib/notebook-elements";
 import { getNotebookOwner } from "@/lib/notebook-auth";
+import { getNotebookShareAccess } from "@/lib/notebook-shares";
 import { isNotebookTemplateId } from "@/lib/notebook-options";
 
 export const runtime = "nodejs";
@@ -19,11 +20,29 @@ type RouteContext = {
   params: Promise<{ id: string }>;
 };
 
-async function getAccess(id: string) {
+async function getAccess(id: string, request: Request, write = false) {
   const notebookId = Number(id);
   if (!Number.isSafeInteger(notebookId) || notebookId < 1) {
     return { response: NextResponse.json({ message: "Notebook not found." }, { status: 404 }) };
   }
+  const shareToken = request.headers.get("x-notebook-share");
+  if (shareToken) {
+    const access = await getNotebookShareAccess(shareToken);
+    if (!access) {
+      return { response: NextResponse.json({ message: "Share link not found." }, { status: 404 }) };
+    }
+    if ("error" in access) {
+      return { response: NextResponse.json({ message: access.error }, { status: access.status }) };
+    }
+    if (access.notebook.id !== notebookId) {
+      return { response: NextResponse.json({ message: "Notebook not found." }, { status: 404 }) };
+    }
+    if (write && access.share.permission !== "edit") {
+      return { response: NextResponse.json({ message: "This share link is read-only." }, { status: 403 }) };
+    }
+    return { notebookId };
+  }
+
   const owner = await getNotebookOwner();
   if (!owner) {
     return { response: NextResponse.json({ message: "Sign in to manage notebooks." }, { status: 401 }) };
@@ -133,10 +152,10 @@ function isValidPage(value: unknown) {
   });
 }
 
-export async function GET(_request: Request, { params }: RouteContext) {
+export async function GET(request: Request, { params }: RouteContext) {
   try {
     const { id } = await params;
-    const access = await getAccess(id);
+    const access = await getAccess(id, request);
     if ("response" in access) {
       return access.response;
     }
@@ -180,7 +199,7 @@ export async function GET(_request: Request, { params }: RouteContext) {
 export async function PUT(request: Request, { params }: RouteContext) {
   try {
     const { id } = await params;
-    const access = await getAccess(id);
+    const access = await getAccess(id, request, true);
     if ("response" in access) {
       return access.response;
     }

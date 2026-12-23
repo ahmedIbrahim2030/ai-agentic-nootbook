@@ -18,14 +18,14 @@ export default async function NotebooksPage() {
   }
 
   let [owner] = await db
-    .select({ id: users.id })
+    .select({ id: users.id, displayName: users.displayName })
     .from(users)
     .where(eq(users.authId, user.id))
     .limit(1);
   if (!owner) {
     await saveUser(user);
     [owner] = await db
-      .select({ id: users.id })
+      .select({ id: users.id, displayName: users.displayName })
       .from(users)
       .where(eq(users.authId, user.id))
       .limit(1);
@@ -62,7 +62,7 @@ export default async function NotebooksPage() {
 
   return (
     <NotebookWorkspace
-      user={{ name: user.name, email: user.email }}
+      user={{ name: owner?.displayName ?? user.name, email: user.email }}
       initialNotebooks={initialNotebooks}
     />
   );

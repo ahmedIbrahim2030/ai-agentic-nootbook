@@ -36,6 +36,10 @@ import {
   ZoomOut,
 } from "lucide-react";
 import {
+  NotebookExportDialog,
+  NotebookShareDialog,
+} from "@/components/notebooks/notebook-actions";
+import {
   NOTEBOOK_TEMPLATES,
   isNotebookTemplateId,
   type NotebookTemplateId,
@@ -76,6 +80,8 @@ type NotebookEditorProps = {
     name: string;
     templateId: NotebookTemplateId;
     pages: NotebookPageDocument[];
+    shareToken?: string;
+    readOnly?: boolean;
   };
 };
 
@@ -455,11 +461,15 @@ function applyAgentPreviewActions(
 function ElementContents({
   element,
   notebookId,
+  shareToken,
+  readOnly,
   onChange,
   onChecklistChange,
 }: {
   element: NotebookElement;
   notebookId: number;
+  shareToken?: string;
+  readOnly: boolean;
   onChange: (data: NotebookElementData) => void;
   onChecklistChange: (index: number, checked: boolean) => void;
 }) {
@@ -469,6 +479,7 @@ function ElementContents({
       value={text}
       placeholder={placeholder}
       aria-label={`Edit ${element.kind}`}
+      readOnly={readOnly}
       onChange={(event) => onChange({ ...element.data, text: event.currentTarget.value })}
     />
   );
@@ -479,7 +490,7 @@ function ElementContents({
   if (element.kind === "sticky") {
     return (
       <div className="notebook-element-sticky" style={{ backgroundColor: String(element.data.color ?? STICKY_COLORS[0]) }}>
-        <div className="notebook-sticky-colors" aria-label="Sticky note color">
+        {!readOnly && <div className="notebook-sticky-colors" aria-label="Sticky note color">
           {STICKY_COLORS.map((color) => (
             <button
               key={color}
@@ -491,7 +502,7 @@ function ElementContents({
               onClick={() => onChange({ ...element.data, color })}
             />
           ))}
-        </div>
+        </div>}
         {textArea("Your note…")}
       </div>
     );
@@ -536,7 +547,7 @@ function ElementContents({
     );
   }
   if (element.kind === "image" || element.kind === "file") {
-    const assetUrl = `/api/notebooks/${notebookId}/assets/${String(element.data.assetId ?? "")}`;
+    const assetUrl = `/api/notebooks/${notebookId}/assets/${String(element.data.assetId ?? "")}${shareToken ? `?share=${encodeURIComponent(shareToken)}` : ""}`;
     if (element.kind === "image") {
       return (
         <img
@@ -606,6 +617,7 @@ function ElementContents({
                     <input
                       aria-label={`Table cell ${row + 1}, ${column + 1}`}
                       value={cells[index] ?? ""}
+                      readOnly={readOnly}
                       onChange={(event) => {
                         const next = [...cells];
                         next[index] = event.currentTarget.value;
@@ -648,7 +660,7 @@ function ElementContents({
       <ListTag className="notebook-element-list">
         {items.map((item, index) => (
           <li key={index}>
-            <input aria-label={`List item ${index + 1}`} value={item} onChange={(event) => {
+            <input aria-label={`List item ${index + 1}`} value={item} readOnly={readOnly} onChange={(event) => {
               const next = [...items];
               next[index] = event.currentTarget.value;
               onChange({ ...element.data, text: next.join("\n") });
@@ -671,10 +683,11 @@ function ElementContents({
               type="button"
               aria-label={`${item.checked ? "Uncheck" : "Check"} ${item.label || `task ${index + 1}`}`}
               aria-pressed={item.checked}
+              disabled={readOnly}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={() => onChecklistChange(index, !item.checked)}
             >{item.checked ? <Check size={14} /> : null}</button>
-            <input aria-label={`Checklist item ${index + 1}`} value={item.label} onChange={(event) => {
+            <input aria-label={`Checklist item ${index + 1}`} value={item.label} readOnly={readOnly} onChange={(event) => {
               const next = [...items];
               next[index] = { ...next[index], label: event.currentTarget.value };
               onChange({ ...element.data, text: next.map((entry) => `[${entry.checked ? "x" : " "}] ${entry.label}`).join("\n") });
@@ -691,6 +704,8 @@ function NotebookPageSurface({
   page,
   pageNumber,
   notebookId,
+  shareToken,
+  readOnly,
   selectedIds,
   tool,
   drawingPreview,
@@ -709,6 +724,8 @@ function NotebookPageSurface({
   page: NotebookPageDocument;
   pageNumber: number;
   notebookId: number;
+  shareToken?: string;
+  readOnly: boolean;
   selectedIds: string[];
   tool: NotebookTool;
   drawingPreview: DrawingPreview | null;
@@ -752,11 +769,13 @@ function NotebookPageSurface({
         className={`notebook-elements-layer tool-${tool}`}
         ref={overlayRef}
         onPointerDownCapture={(event) => {
+          if (readOnly) return;
           if (tool === "pen" || tool === "pencil" || tool === "highlighter" || tool === "eraser") {
             onDrawingStart(event, page.id);
           }
         }}
         onPointerDown={(event) => {
+          if (readOnly) return;
           if (event.target !== event.currentTarget) {
             return;
           }
@@ -785,6 +804,7 @@ function NotebookPageSurface({
                 height: `${element.height / PAGE_HEIGHT * 100}%`,
               }}
               onPointerDown={(event) => {
+                if (readOnly) return;
                 if (previewElementIds.has(element.id)) {
                   event.stopPropagation();
                   return;
@@ -802,6 +822,8 @@ function NotebookPageSurface({
               <ElementContents
                 element={element}
                 notebookId={notebookId}
+                shareToken={shareToken}
+                readOnly={readOnly}
                 onChange={(data) => {
                   if (!previewElementIds.has(element.id)) onChangeElement(element.id, data);
                 }}
@@ -809,7 +831,7 @@ function NotebookPageSurface({
                   if (!previewElementIds.has(element.id)) onChecklistChange(element.id, index, checked);
                 }}
               />
-              {selected && tool === "select" && (
+              {!readOnly && selected && tool === "select" && (
                 <>
                   <button className="notebook-element-delete" type="button" aria-label="Delete selected element" onPointerDown={(event) => event.stopPropagation()} onClick={onDeleteSelected}><Trash2 size={13} /></button>
                   <button className="notebook-element-resize" type="button" aria-label="Resize selected element" onPointerDown={(event) => onResizeStart(event, element, page.id)} />
@@ -879,6 +901,7 @@ function PageThumbnail({ page }: { page: NotebookPageDocument }) {
 }
 
 export function NotebookEditor({ notebook }: NotebookEditorProps) {
+  const readOnly = notebook.readOnly ?? false;
   const { resolvedTheme, setTheme } = useTheme();
   const [pages, setPages] = useState(notebook.pages);
   const [activePageId, setActivePageId] = useState(notebook.pages[0]?.id ?? "");
@@ -897,6 +920,8 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
   const [canRedo, setCanRedo] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
   const [agentActions, setAgentActions] = useState<AgentPreviewAction[]>([]);
   const [lassoRect, setLassoRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
@@ -961,6 +986,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
   }, []);
 
   const commitPages = useCallback((update: (current: NotebookPageDocument[]) => NotebookPageDocument[]) => {
+    if (readOnly) return;
     const current = pagesRef.current;
     const next = update(current);
     if (next === current) return;
@@ -968,7 +994,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
     pagesRef.current = next;
     setPages(next);
     markDirty();
-  }, [markDirty, pushUndoSnapshot]);
+  }, [markDirty, pushUndoSnapshot, readOnly]);
 
   const changeElementData = useCallback((id: string, data: NotebookElementData) => {
     const page = pagesRef.current.find((item) => item.elements.some((element) => element.id === id));
@@ -989,7 +1015,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
 
   useEffect(() => {
     saveDocumentRef.current = async () => {
-      if (!dirtyRef.current) return;
+      if (readOnly || !dirtyRef.current) return;
       if (savingRef.current) {
         saveRequestedRef.current = true;
         return;
@@ -1000,7 +1026,10 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
       try {
         const response = await fetch(`/api/notebooks/${notebook.id}/pages`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(notebook.shareToken ? { "x-notebook-share": notebook.shareToken } : {}),
+          },
           body: JSON.stringify({ pages: pagesRef.current }),
         });
         if (!response.ok) {
@@ -1023,13 +1052,14 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
         }
       }
     };
-  }, [notebook.id]);
+  }, [notebook.id, notebook.shareToken, readOnly]);
 
   useEffect(() => {
+    if (readOnly) return;
     if (!dirtyRef.current) return;
     const timeout = window.setTimeout(() => void saveDocumentRef.current(), 700);
     return () => window.clearTimeout(timeout);
-  }, [pages]);
+  }, [pages, readOnly]);
 
   useEffect(() => {
     const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
@@ -1097,6 +1127,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (readOnly) return;
       if (event.code === "Space" && !isEditableTarget(event.target)) {
         event.preventDefault();
         setSpaceHeld(true);
@@ -1159,7 +1190,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [copySelected, deleteSelected, pasteCopied, redo, undo]);
+  }, [copySelected, deleteSelected, pasteCopied, readOnly, redo, undo]);
 
   const getPoint = useCallback((event: PointerEvent | React.PointerEvent, pageId: string): Point => {
     const overlay = overlayRefs.current.get(pageId);
@@ -1582,6 +1613,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
   }, [commitPages, eraseAt, getPoint, markDirty]);
 
   const onCanvasPointerDown = (event: React.PointerEvent, pageId: string) => {
+    if (readOnly) return;
     if (activeTool === "hand") {
       event.preventDefault();
       gestureRef.current = {
@@ -1653,7 +1685,11 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
     const form = new FormData();
     form.set("file", file);
     try {
-      const response = await fetch(`/api/notebooks/${notebook.id}/assets`, { method: "POST", body: form });
+      const response = await fetch(`/api/notebooks/${notebook.id}/assets`, {
+        method: "POST",
+        headers: notebook.shareToken ? { "x-notebook-share": notebook.shareToken } : undefined,
+        body: form,
+      });
       const result = await response.json() as { asset?: { id: string; name: string; contentType: string; size: number }; message?: string };
       if (!response.ok || !result.asset) {
         throw new Error(result.message ?? "We couldn't upload this file.");
@@ -1684,15 +1720,6 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
     addElementAt({ x: 150, y: 210 }, "link", { url: url.href, title: url.hostname });
   }
 
-  async function shareNotebook() {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      setNotice("Notebook link copied to clipboard.");
-    } catch {
-      setNotice("Clipboard access is unavailable in this browser.");
-    }
-  }
-
   function addFromMenu(kind: NotebookElementKind) {
     addElementAt({ x: 150, y: 230 }, kind);
     const menu = document.querySelector(".notebook-insert-menu");
@@ -1700,17 +1727,17 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
   }
 
   return (
-    <main className="notebook-editor">
+    <main className={`notebook-editor${readOnly ? " is-read-only" : ""}`}>
       <header className="notebook-editor-header">
         <div className="notebook-editor-header-left">
           <Link className="notebook-editor-icon-button" href="/notebooks" aria-label="Back to notebooks" title="Back to notebooks"><ArrowLeft size={19} aria-hidden="true" /></Link>
           <button className={`notebook-editor-icon-button${sidebarOpen ? " is-active" : ""}`} type="button" aria-label={sidebarOpen ? "Hide page sidebar" : "Show page sidebar"} aria-pressed={sidebarOpen} onClick={() => setSidebarOpen((open) => !open)}><PanelLeft size={19} aria-hidden="true" /></button>
           <span className="notebook-editor-divider" aria-hidden="true" />
-          <div className="notebook-editor-name" title={notebook.name}><strong>{notebook.name}</strong><span>Notebook</span></div>
-          <span className={`notebook-save-status is-${saveStatus}`} role="status">{saveStatus === "saving" ? "Saving…" : saveStatus === "error" ? "Not saved" : "Saved"}</span>
+          <div className="notebook-editor-name" title={notebook.name}><strong>{notebook.name}</strong><span>{notebook.shareToken ? "Shared notebook" : "Notebook"}</span></div>
+          <span className={`notebook-save-status is-${saveStatus}`} role="status">{readOnly ? "Read only" : saveStatus === "saving" ? "Saving…" : saveStatus === "error" ? "Not saved" : "Saved"}</span>
         </div>
 
-        <nav className="notebook-editor-tools" aria-label="Notebook tools">
+        {!readOnly && <nav className="notebook-editor-tools" aria-label="Notebook tools">
           <div className="notebook-editor-tool-group">
             {TOOLS.map(({ id, label, shortcut, icon: Icon }) => (
               <button className={`notebook-editor-tool${tool === id ? " is-selected" : ""}`} key={id} type="button" aria-label={`${label} tool (${shortcut})`} aria-pressed={tool === id} title={`${label} · ${shortcut}`} onClick={() => setTool(id)}>
@@ -1725,10 +1752,10 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
           </div>
           <input ref={imageInput} className="notebook-editor-hidden-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" aria-label="Upload an image" onChange={(event) => { void uploadFile(event.currentTarget.files?.[0], "image"); event.currentTarget.value = ""; }} />
           <input ref={fileInput} className="notebook-editor-hidden-input" type="file" aria-label="Upload a file" onChange={(event) => { void uploadFile(event.currentTarget.files?.[0], "file"); event.currentTarget.value = ""; }} />
-        </nav>
+        </nav>}
 
         <div className="notebook-editor-header-right">
-          {selectedIds.length > 0 && (
+          {!readOnly && selectedIds.length > 0 && (
             <div className="notebook-edit-history" aria-label="Selected element actions">
               <button className="notebook-editor-icon-button" type="button" title="Copy" aria-label="Copy selected elements" onClick={copySelected}><Copy size={17} /></button>
               <button className="notebook-editor-icon-button" type="button" title="Delete" aria-label="Delete selected elements" onClick={deleteSelected}><Trash2 size={17} /></button>
@@ -1739,15 +1766,16 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
             <span>{zoom}%</span>
             <button className="notebook-editor-icon-button" type="button" aria-label="Zoom in" disabled={zoom >= 130} onClick={() => setZoom((current) => Math.min(130, current + 10))}><ZoomIn size={17} /></button>
           </div>
-          <button className="notebook-editor-add-page" type="button" onClick={() => addPage()}><Plus size={17} /><span>New page</span></button>
-          <button className="notebook-editor-share" type="button" onClick={() => void shareNotebook()}><Share2 size={16} /><span>Share</span></button>
+          {!readOnly && <button className="notebook-editor-add-page" type="button" onClick={() => addPage()}><Plus size={17} /><span>New page</span></button>}
+          {!notebook.shareToken && <button className="notebook-editor-share" type="button" onClick={() => setShareOpen(true)}><Share2 size={16} /><span>Share</span></button>}
+          <button className="notebook-editor-export" type="button" onClick={() => setExportOpen(true)}><Download size={16} /><span>Export</span></button>
           {agentActions.length > 0 && (
             <div className="notebook-agent-header-actions" aria-label="AI preview actions">
               <button type="button" className="notebook-agent-discard" onClick={discardAgentPreview}>Discard</button>
               <button type="button" className="notebook-agent-keep" onClick={keepAgentPreview}>Keep changes</button>
             </div>
           )}
-          <button
+          {!readOnly && <button
             className={`notebook-editor-ai-agent${agentOpen ? " is-active" : ""}`}
             type="button"
             aria-pressed={agentOpen}
@@ -1755,7 +1783,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
           >
             <HugeiconsIcon icon={AiSparklesIcon} size={17} aria-hidden="true" />
             <span>AI Agent</span>
-          </button>
+          </button>}
           <details className="notebook-editor-options">
             <summary className="notebook-editor-icon-button" aria-label="More notebook options" title="More options"><MoreHorizontal size={19} /></summary>
             <div className="notebook-editor-options-menu">
@@ -1776,7 +1804,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
           <div className={`notebook-editor-body${sidebarOpen ? "" : " sidebar-is-closed"}`}>
             {sidebarOpen && (
               <aside className="notebook-page-sidebar" aria-label="Notebook pages">
-                <div className="notebook-page-sidebar-heading"><div><span>YOUR NOTEBOOK</span><strong>Pages <small>{projectedPages.length}</small></strong></div><button className="notebook-editor-icon-button notebook-sidebar-add" type="button" aria-label="Add a new page" onClick={() => addPage()}><Plus size={17} /></button></div>
+                <div className="notebook-page-sidebar-heading"><div><span>{notebook.shareToken ? "SHARED NOTEBOOK" : "YOUR NOTEBOOK"}</span><strong>Pages <small>{projectedPages.length}</small></strong></div>{!readOnly && <button className="notebook-editor-icon-button notebook-sidebar-add" type="button" aria-label="Add a new page" onClick={() => addPage()}><Plus size={17} /></button>}</div>
                 <div className="notebook-page-list">
                   {projectedPages.map((page, index) => {
                     const previewPage = !pages.some((item) => item.id === page.id);
@@ -1786,7 +1814,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
                           <PageThumbnail page={page} />
                           <span className="notebook-page-thumbnail-caption"><strong>Page {index + 1}</strong><small>{previewPage ? "AI preview" : getTemplateName(page.templateId)}</small></span>
                         </button>
-                        {!previewPage && (
+                        {!readOnly && !previewPage && (
                           <details className="notebook-page-menu">
                             <summary aria-label={`Options for page ${index + 1}`}><MoreHorizontal size={16} /></summary>
                             <div className="notebook-page-menu-content">
@@ -1804,8 +1832,8 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
                     );
                   })}
                 </div>
-                <button className="notebook-sidebar-new-page" type="button" onClick={() => addPage()}><Plus size={15} />Add page</button>
-                <div className="notebook-page-sidebar-footer"><span className={`notebook-sidebar-status-dot is-${saveStatus}`} />{saveStatus === "saving" ? "Saving changes…" : saveStatus === "error" ? "Save failed" : "All changes saved"}</div>
+                {!readOnly && <button className="notebook-sidebar-new-page" type="button" onClick={() => addPage()}><Plus size={15} />Add page</button>}
+                <div className="notebook-page-sidebar-footer"><span className={`notebook-sidebar-status-dot is-${saveStatus}`} />{readOnly ? "Read-only access" : saveStatus === "saving" ? "Saving changes…" : saveStatus === "error" ? "Save failed" : "All changes saved"}</div>
               </aside>
             )}
 
@@ -1818,6 +1846,8 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
                         page={page}
                         pageNumber={index + 1}
                         notebookId={notebook.id}
+                        shareToken={notebook.shareToken}
+                        readOnly={readOnly}
                         selectedIds={page.id === activePageId ? selectedIds : []}
                         tool={page.id === activePageId ? activeTool : "select"}
                         drawingPreview={drawingPreview}
@@ -1839,7 +1869,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
                       <span className="notebook-workspace-page-count">{String(index + 1).padStart(2, "0")}</span>
                     </div>
                   ))}
-                  <button className="notebook-end-add-page" type="button" onClick={() => addPage()}><Plus size={16} />Add another page</button>
+                  {!readOnly && <button className="notebook-end-add-page" type="button" onClick={() => addPage()}><Plus size={16} />Add another page</button>}
                 </div>
               </div>
             </section>
@@ -1873,7 +1903,7 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
         </ResizablePanel>
       </ResizablePanelGroup>
 
-      <NotebookToolTray
+      {!readOnly && <NotebookToolTray
         tool={tool}
         setTool={setTool}
         settings={toolSettings}
@@ -1888,22 +1918,39 @@ export function NotebookEditor({ notebook }: NotebookEditorProps) {
         canRedo={canRedo}
         undo={undo}
         redo={redo}
-      />
+      />}
 
-      <div className="notebook-insert-island">
-        <details className="notebook-insert-menu">
-          <summary aria-label="Insert content" title="Insert content"><Plus size={19} /><span>Insert</span></summary>
-          <div className="notebook-insert-menu-content">
-            <button type="button" onClick={() => addFromMenu("table")}><Table2 size={16} />Table</button>
-            <button type="button" onClick={addLink}><Link2 size={16} />Link or video</button>
-            <button type="button" onClick={() => addFromMenu("code")}><Code2 size={16} />Code block</button>
-            <button type="button" onClick={() => addFromMenu("equation")}><Sigma size={16} />Equation</button>
-            <button type="button" onClick={() => addFromMenu("list")}><List size={16} />List</button>
-            <button type="button" onClick={() => addFromMenu("ordered-list")}><ListOrdered size={16} />Ordered list</button>
-            <button type="button" onClick={() => addFromMenu("checklist")}><CheckSquare size={16} />Checklist</button>
-          </div>
-        </details>
-      </div>
+      {!readOnly && (
+        <div className="notebook-insert-island">
+          <details className="notebook-insert-menu">
+            <summary aria-label="Insert content" title="Insert content"><Plus size={19} /><span>Insert</span></summary>
+            <div className="notebook-insert-menu-content">
+              <button type="button" onClick={() => addFromMenu("table")}><Table2 size={16} />Table</button>
+              <button type="button" onClick={addLink}><Link2 size={16} />Link or video</button>
+              <button type="button" onClick={() => addFromMenu("code")}><Code2 size={16} />Code block</button>
+              <button type="button" onClick={() => addFromMenu("equation")}><Sigma size={16} />Equation</button>
+              <button type="button" onClick={() => addFromMenu("list")}><List size={16} />List</button>
+              <button type="button" onClick={() => addFromMenu("ordered-list")}><ListOrdered size={16} />Ordered list</button>
+              <button type="button" onClick={() => addFromMenu("checklist")}><CheckSquare size={16} />Checklist</button>
+            </div>
+          </details>
+        </div>
+      )}
+
+      {!notebook.shareToken && (
+        <NotebookShareDialog
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          notebookId={notebook.id}
+          notebookName={notebook.name}
+        />
+      )}
+      <NotebookExportDialog
+        key={exportOpen ? "open" : "closed"}
+        open={exportOpen}
+        onOpenChange={setExportOpen}
+        notebookName={notebook.name}
+      />
 
       {notice && <div className="notebook-editor-notice" role="status">{notice}<button type="button" aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
     </main>

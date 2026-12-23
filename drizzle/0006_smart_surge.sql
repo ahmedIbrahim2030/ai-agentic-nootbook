@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "ai_page_count" integer DEFAULT 0 NOT NULL;
