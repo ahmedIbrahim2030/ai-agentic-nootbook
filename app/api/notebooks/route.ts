@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db, notebookPages, notebooks } from "@/db";
 import { getNotebookOwner } from "@/lib/notebook-auth";
+import { checkNotebookLimit } from "@/lib/subscriptions";
 import {
   isNotebookCoverId,
   isNotebookTemplateId,
@@ -16,6 +17,12 @@ export const runtime = "nodejs";
 
 const MAX_REQUEST_SIZE = 6 * 1024 * 1024;
 const MAX_NOTEBOOK_NAME_LENGTH = 80;
+
+class NotebookLimitError extends Error {
+  constructor(readonly used: number, readonly limit: number) {
+    super("The free plan includes up to two notebooks.");
+  }
+}
 
 export async function POST(request: Request) {
   if (Number(request.headers.get("content-length")) > MAX_REQUEST_SIZE) {
@@ -82,6 +89,10 @@ export async function POST(request: Request) {
     }
 
     const notebook = await db.transaction(async (transaction) => {
+      const limit = await checkNotebookLimit(transaction, owner.id);
+      if (limit) {
+        throw new NotebookLimitError(limit.used, limit.limit);
+      }
       const [createdNotebook] = await transaction
         .insert(notebooks)
         .values({
@@ -123,6 +134,14 @@ export async function POST(request: Request) {
       } catch (cleanupError) {
         console.error("Failed to clean up an unlinked notebook cover.", cleanupError);
       }
+    }
+    if (error instanceof NotebookLimitError) {
+      return NextResponse.json({
+        code: "notebook_limit_reached",
+        message: "The free plan includes up to two notebooks.",
+        used: error.used,
+        limit: error.limit,
+      }, { status: 403 });
     }
     console.error("Notebook creation failed.", error);
     return NextResponse.json(

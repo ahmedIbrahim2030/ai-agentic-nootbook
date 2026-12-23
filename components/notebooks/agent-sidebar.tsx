@@ -13,6 +13,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
+import { UpgradeDialog } from "@/components/billing/upgrade-dialog";
 import type {
   AgentAction,
   AgentMessage,
@@ -151,6 +152,10 @@ function errorMessage(value: unknown, fallback: string) {
     : fallback;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function parseAgentAction(value: unknown): AgentAction | null {
   if (typeof value !== "object" || value === null || !("type" in value) || !("input" in value)) {
     return null;
@@ -193,6 +198,10 @@ export function AgentSidebar({
   const [readingFile, setReadingFile] = useState("");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const [usageStatusReady, setUsageStatusReady] = useState(false);
+  const [usageLimitReached, setUsageLimitReached] = useState(false);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [upgradeReason, setUpgradeReason] = useState<"ai" | "pages">("ai");
   const [selection, setSelection] = useState<{ text: string; left: number; top: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -203,6 +212,31 @@ export function AgentSidebar({
   useEffect(() => {
     feedRef.current?.scrollTo({ top: feedRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, sending]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/account/settings")
+      .then(async (response) => {
+        const result: unknown = await response.json().catch(() => null);
+        if (!response.ok || !isRecord(result) || !isRecord(result.subscription)) {
+          throw new Error(errorMessage(result, "We couldn't verify your AI usage."));
+        }
+        const { aiUsage, aiLimit, plan } = result.subscription;
+        if (typeof aiUsage !== "number" || !(typeof aiLimit === "number" || aiLimit === null)) {
+          throw new Error("The server returned invalid AI usage details.");
+        }
+        if (!cancelled) {
+          setUsageLimitReached(plan === "free" && aiLimit !== null && aiUsage >= aiLimit);
+          setUsageStatusReady(true);
+        }
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setError(caught instanceof Error ? caught.message : "We couldn't verify your AI usage.");
+        }
+      });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     function dismissSelection(event: MouseEvent) {
@@ -217,6 +251,14 @@ export function AgentSidebar({
   const sendMessage = useCallback(async (rawMessage: string) => {
     const message = rawMessage.trim();
     if (!message || sending) return;
+    if (!usageStatusReady) {
+      setError("We couldn't verify your AI usage yet. Refresh the page and try again.");
+      return;
+    }
+    if (usageLimitReached) {
+      setUpgradeOpen(true);
+      return;
+    }
     if (messages.filter((entry) => entry.role === "user").length >= MAX_CHAT_TURNS) {
       setError("This chat reached its 12-turn limit. Start a new chat to continue.");
       return;
@@ -257,6 +299,11 @@ export function AgentSidebar({
       });
       if (!response.ok) {
         const result: unknown = await response.json().catch(() => null);
+        if (isRecord(result) && result.code === "ai_limit_reached") {
+          setUsageLimitReached(true);
+          setUpgradeReason("ai");
+          setUpgradeOpen(true);
+        }
         throw new Error(errorMessage(result, "The AI agent could not answer this message."));
       }
       if (!response.body) {
@@ -292,6 +339,13 @@ export function AgentSidebar({
           else setError("The AI returned an invalid notebook action.");
         } else if (eventName === "error") {
           setError(errorMessage(payload, "The AI agent could not finish this response."));
+        } else if (
+          eventName === "limit" &&
+          isRecord(payload) &&
+          payload.code === "ai_page_limit_reached"
+        ) {
+          setUpgradeReason("pages");
+          setUpgradeOpen(true);
         } else if (eventName === "done") {
           done = true;
         }
@@ -315,7 +369,7 @@ export function AgentSidebar({
     } finally {
       setSending(false);
     }
-  }, [activePageId, attachments, mode, model, messages, notebookId, onMessagesChange, onStageAction, pages, sending]);
+  }, [activePageId, attachments, mode, model, messages, notebookId, onMessagesChange, onStageAction, pages, sending, usageLimitReached, usageStatusReady]);
 
   async function handleFileChange(file: File | undefined) {
     if (!file) return;
@@ -392,7 +446,7 @@ export function AgentSidebar({
             setModel(event.currentTarget.value === "anthropic/claude-sonnet-4.5"
               ? "anthropic/claude-sonnet-4.5"
               : "anthropic/claude-haiku-4.5");
-          }}>
+          }} disabled={usageLimitReached || !usageStatusReady}>
             <option value="anthropic/claude-haiku-4.5">Haiku</option>
             <option value="anthropic/claude-sonnet-4.5">Sonnet</option>
           </select>
@@ -431,7 +485,7 @@ export function AgentSidebar({
             <p>I can read this page, your uploaded documents, and the conversation so far.</p>
             <div className="notebook-agent-suggestions">
               {suggestions.map((suggestion) => (
-                <button key={suggestion} type="button" disabled={sending} onClick={() => void sendMessage(suggestion)}>{suggestion}</button>
+                <button key={suggestion} type="button" disabled={sending || !usageStatusReady || usageLimitReached} onClick={() => void sendMessage(suggestion)}>{suggestion}</button>
               ))}
             </div>
           </div>
@@ -498,8 +552,11 @@ export function AgentSidebar({
           value={input}
           rows={3}
           maxLength={12000}
+          disabled={!usageStatusReady || usageLimitReached}
           aria-label="Message the AI Agent"
-          placeholder={mode === "write" ? "What should I add or change?" : "Ask anything about your page…"}
+          placeholder={usageLimitReached
+            ? "Your monthly AI limit has been reached."
+            : mode === "write" ? "What should I add or change?" : "Ask anything about your page…"}
           onChange={(event) => setInput(event.currentTarget.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
@@ -517,12 +574,12 @@ export function AgentSidebar({
             aria-label="Attach PDF, Word, text, or Markdown document"
             onChange={(event) => { void handleFileChange(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }}
           />
-          <Button type="button" variant="ghost" size="sm" disabled={sending || Boolean(readingFile) || attachments.length >= 5} onClick={() => fileInput.current?.click()}>
+          <Button type="button" variant="ghost" size="sm" disabled={sending || !usageStatusReady || usageLimitReached || Boolean(readingFile) || attachments.length >= 5} onClick={() => fileInput.current?.click()}>
             <HugeiconsIcon icon={Attachment01Icon} size={16} aria-hidden="true" />
             Attach
           </Button>
           <span className="notebook-agent-file-limit">PDF / DOCX · 5 MB max</span>
-          <Button className="notebook-agent-send" type="submit" size="sm" disabled={sending || !input.trim() || Boolean(readingFile)}>
+          <Button className="notebook-agent-send" type="submit" size="sm" disabled={sending || !usageStatusReady || usageLimitReached || !input.trim() || Boolean(readingFile)}>
             {sending ? "Thinking" : "Send"}
             <HugeiconsIcon icon={SentIcon} size={15} aria-hidden="true" />
           </Button>
@@ -542,6 +599,11 @@ export function AgentSidebar({
           <button type="button" onClick={followUpWithSelection}>Ask follow-up</button>
         </div>
       )}
+      <UpgradeDialog
+        open={upgradeOpen}
+        onOpenChange={setUpgradeOpen}
+        reason={upgradeReason}
+      />
     </aside>
   );
 }

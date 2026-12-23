@@ -36,6 +36,20 @@
       "when": 1798064482610,
       "tag": "0004_same_cardiac",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798065705027,
+      "tag": "0005_classy_liz_osborn",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798065802414,
+      "tag": "0006_smart_surge",
+      "breakpoints": true
     }
   ]
 }

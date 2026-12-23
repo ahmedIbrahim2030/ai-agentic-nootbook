@@ -2,14 +2,20 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { db, notebooks } from "@/db";
+import { db, notebooks, users } from "@/db";
 import { getNotebookOwner } from "@/lib/notebook-auth";
+import {
+  connectCompletionUrl,
+  decryptConnectApiKey,
+  validateConnectBaseUrl,
+} from "@/lib/cloudhike-connect";
 import {
   addElementToolSchema,
   createPageToolSchema,
   updateElementToolSchema,
 } from "@/lib/notebooks/elements";
 import { isNotebookTemplateId } from "@/lib/notebook-options";
+import { consumeAiUse, consumeGeneratedPage } from "@/lib/subscriptions";
 
 export const runtime = "nodejs";
 
@@ -192,6 +198,18 @@ function serverAction(
   return { result: { staged: false, message: "Unknown notebook tool." } };
 }
 
+function isValidCreatePageCall(rawArguments: string) {
+  let value: unknown;
+  try {
+    value = JSON.parse(rawArguments);
+  } catch {
+    return false;
+  }
+  const parsed = createPageToolSchema.safeParse(value);
+  return parsed.success &&
+    (!parsed.data.templateId || isNotebookTemplateId(parsed.data.templateId));
+}
+
 async function streamCompletion(
   config: { url: string; apiKey: string },
   model: string,
@@ -203,6 +221,7 @@ async function streamCompletion(
   const response = await fetch(config.url, {
     method: "POST",
     cache: "no-store",
+    redirect: "error",
     signal,
     headers: {
       authorization: `Bearer ${config.apiKey}`,
@@ -329,11 +348,54 @@ export async function POST(request: Request) {
   if (!notebook) {
     return NextResponse.json({ message: "Notebook not found." }, { status: 404 });
   }
-  const config = getModelConfig();
+  let config: { url: string; apiKey: string } | null;
+  let configuredModel: string = input.model;
+  try {
+    const [account] = await db.select({
+      connectBaseUrl: users.connectBaseUrl,
+      connectModel: users.connectModel,
+      connectApiKey: users.connectApiKey,
+    }).from(users).where(eq(users.id, owner.id)).limit(1);
+    if (account?.connectBaseUrl) {
+      if (!account.connectApiKey || !account.connectModel) {
+        return NextResponse.json({ message: "CloudHike Connect is missing its API key or model. Update it in Settings." }, { status: 503 });
+      }
+      if (!await validateConnectBaseUrl(account.connectBaseUrl)) {
+        return NextResponse.json({ message: "The connected backend address is no longer publicly reachable." }, { status: 503 });
+      }
+      config = {
+        url: connectCompletionUrl(account.connectBaseUrl),
+        apiKey: decryptConnectApiKey(account.connectApiKey),
+      };
+      configuredModel = account.connectModel;
+    } else {
+      config = getModelConfig();
+    }
+  } catch (error) {
+    console.error("AI backend configuration could not be loaded.", error);
+    return NextResponse.json({ message: "We couldn't load the connected AI backend. Check CloudHike Connect settings." }, { status: 503 });
+  }
   if (!config) {
     return NextResponse.json({
       message: "Configure AI_BASE_URL and AI_API_KEY from your CloudHike AI Models project to enable chat.",
     }, { status: 503 });
+  }
+
+  let usage: Awaited<ReturnType<typeof consumeAiUse>>;
+  try {
+    usage = await consumeAiUse(owner.id);
+  } catch (error) {
+    console.error("AI usage limit could not be verified.", error);
+    return NextResponse.json({ message: "We couldn't verify your AI usage. Please try again." }, { status: 500 });
+  }
+  if (!usage.allowed) {
+    return NextResponse.json({
+      code: "ai_limit_reached",
+      message: "You’ve used all of your AI features for this month.",
+      used: usage.used,
+      limit: usage.limit,
+      plan: usage.plan,
+    }, { status: 429 });
   }
 
   const attachmentContext = input.attachments
@@ -371,6 +433,7 @@ export async function POST(request: Request) {
       signal.addEventListener("abort", abort, { once: true });
       try {
         let toolCallCount = 0;
+        let pageLimitReached = false;
         const pageIds = new Set(input.pageIds);
         const elementIds = new Set(input.elementIds);
         for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
@@ -379,7 +442,7 @@ export async function POST(request: Request) {
             toolCallCount < MAX_TOOL_ROUNDS;
           const completion = await streamCompletion(
             config,
-            input.model,
+            configuredModel,
             messages,
             allowTools,
             emit,
@@ -403,7 +466,29 @@ export async function POST(request: Request) {
           });
 
           for (const call of completion.toolCalls) {
-            const staged = toolCallCount < MAX_TOOL_ROUNDS
+            let pageQuota:
+              | Awaited<ReturnType<typeof consumeGeneratedPage>>
+              | null = null;
+            if (call.name === "create_page" && isValidCreatePageCall(call.arguments)) {
+              try {
+                pageQuota = await consumeGeneratedPage(owner.id);
+              } catch (error) {
+                console.error("AI-generated page usage could not be verified.", error);
+                emit("error", { message: "We couldn't verify your AI page usage. Please try again." });
+                pageLimitReached = true;
+              }
+            }
+            if (pageQuota && !pageQuota.allowed) {
+              pageLimitReached = true;
+              emit("limit", {
+                code: "ai_page_limit_reached",
+                used: pageQuota.used,
+                limit: pageQuota.limit,
+              });
+            }
+            const staged = pageLimitReached
+              ? { result: { staged: false, message: "The monthly AI-generated page limit has been reached." } }
+              : toolCallCount < MAX_TOOL_ROUNDS
               ? serverAction(
                   call.name,
                   call.arguments,
@@ -422,6 +507,7 @@ export async function POST(request: Request) {
               content: JSON.stringify(staged.result),
             });
           }
+          if (pageLimitReached) break;
         }
         emit("done", {});
       } catch (error) {

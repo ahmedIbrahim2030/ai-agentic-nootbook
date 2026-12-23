@@ -1,4 +1,5 @@
 import {
+  boolean,
   doublePrecision,
   index,
   integer,
@@ -14,7 +15,25 @@ export const users = pgTable("users", {
   id: serial("id").primaryKey(),
   authId: text("auth_id").notNull().unique(),
   name: text("name"),
+  displayName: text("display_name"),
   email: text("email").notNull().unique(),
+  plan: text("plan").default("free").notNull(),
+  subscriptionStatus: text("subscription_status").default("inactive").notNull(),
+  stripeCustomerId: text("stripe_customer_id").unique(),
+  stripeSubscriptionId: text("stripe_subscription_id").unique(),
+  currentPeriodEnd: timestamp("current_period_end"),
+  cancelAtPeriodEnd: boolean("cancel_at_period_end").default(false).notNull(),
+  aiUsageCount: integer("ai_usage_count").default(0).notNull(),
+  aiPageCount: integer("ai_page_count").default(0).notNull(),
+  usagePeriodStart: timestamp("usage_period_start").defaultNow().notNull(),
+  preferences: jsonb("preferences").$type<{
+    theme?: "system" | "light" | "dark";
+    emailProductUpdates?: boolean;
+    emailTips?: boolean;
+  }>().default({}).notNull(),
+  connectBaseUrl: text("connect_base_url"),
+  connectModel: text("connect_model"),
+  connectApiKey: text("connect_api_key"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
