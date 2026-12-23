@@ -185,4 +185,4 @@ docs/              Integration documentation
 4. Use the drawing tray for freehand annotation.
 5. Open the AI panel to summarize or rewrite content, attach documents, or stage generated elements.
 6. Review AI preview actions before keeping or rejecting them.
-7. Share the notebook or export it as PDF or images.
+7. Share the notebook or export it as PDF or images
