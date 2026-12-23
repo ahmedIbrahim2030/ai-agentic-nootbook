@@ -12,6 +12,7 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1196.0",
     "@base-ui/react": "^1.7.0",
     "@shadcn/react": "^0.3.1",
     "class-variance-authority": "^0.7.1",
