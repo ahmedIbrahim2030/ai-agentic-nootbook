@@ -15,6 +15,20 @@
       "when": 1798033810280,
       "tag": "0001_same_slayback",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798051340580,
+      "tag": "0002_absent_zombie",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798051708385,
+      "tag": "0003_wet_wallflower",
+      "breakpoints": true
     }
   ]
 }
